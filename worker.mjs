@@ -1,17 +1,29 @@
+import { DurableObject } from 'cloudflare:workers';
+import { timingSafeEqualHex, sha256Hex, TOKEN, HASH } from './auth.mjs';
+
 const HOUR = 3600000;
+const UNREAD_TTL = 24 * HOUR;
+const READ_TTL = 3 * HOUR;
+const MAX_MESSAGES = 500;
+const MAX_BODY_BYTES = 24576;
 const ID = /^[a-f0-9]{32}$/;
-const TOKEN = /^[A-Za-z0-9_-]{43}$/;
-const HASH = /^[a-f0-9]{64}$/;
 const B64 = /^[A-Za-z0-9+/]+={0,2}$/;
+const ROOM_NAME = 'private-chat';
+const PAGES = new Set(['/', '/chat.js', '/chat.css', '/setup', '/setup/', '/setup.js']);
+
 const headers = {
   'Cache-Control': 'no-store',
-  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Content-Security-Policy': "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src data:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+  'Cross-Origin-Opener-Policy': 'same-origin',
+  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Referrer-Policy': 'no-referrer',
+  'Strict-Transport-Security': 'max-age=31536000',
   'X-Content-Type-Options': 'nosniff',
+  'X-Frame-Options': 'DENY',
   'X-Robots-Tag': 'noindex, nofollow, noarchive',
 };
 const json = (data, status = 200) => Response.json(data, { status, headers });
-const fail = (status, error) => json({ error }, status);
+const fail = (status, error, extra) => json({ error, ...extra }, status);
 
 async function readBody(request) {
   if (!request.headers.get('content-type')?.startsWith('application/json') || !request.body) return null;
@@ -24,7 +36,7 @@ async function readBody(request) {
       const chunk = await reader.read();
       if (chunk.done) break;
       bytes += chunk.value.length;
-      if (bytes > 24576) {
+      if (bytes > MAX_BODY_BYTES) {
         await reader.cancel();
         return null;
       }
@@ -32,7 +44,7 @@ async function readBody(request) {
     }
     body += decoder.decode();
     const result = JSON.parse(body);
-    return result && typeof result === 'object' ? result : null;
+    return result && typeof result === 'object' && !Array.isArray(result) ? result : null;
   } catch {
     return null;
   } finally {
@@ -40,48 +52,38 @@ async function readBody(request) {
   }
 }
 
-async function identify(request, env) {
-  const token = request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1] || '';
-  if (!TOKEN.test(token)) return -1;
-  const values = [env.OWNER_HASH, env.GUEST_HASH];
-  if (values.some(value => !HASH.test(value || '')) || values[0] === values[1]) return -1;
-  const actual = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(token)));
-  const matches = values.map(expected => {
-    const bytes = Uint8Array.from(expected.match(/../g), part => Number.parseInt(part, 16));
-    return crypto.subtle.timingSafeEqual(actual, bytes);
-  });
-  return matches.indexOf(true);
-}
-
 export default {
   async fetch(request, env) {
-    const path = new URL(request.url).pathname;
-    if (!['/api/messages', '/api/read'].includes(path)) {
-      if (request.method !== 'GET' || !['/', '/chat.js', '/chat.css', '/setup', '/setup/', '/setup.js'].includes(path)) return fail(404, '未找到页面');
+    const url = new URL(request.url);
+    const path = url.pathname;
+    if (!path.startsWith('/api/')) {
+      if (request.method !== 'GET' && request.method !== 'HEAD') return fail(405, '请求方式无效');
+      if (!PAGES.has(path)) return fail(404, '未找到页面');
       const asset = await env.ASSETS.fetch(request);
       const response = new Response(asset.body, asset);
       for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
-      if (path === '/setup/' || path === '/setup') {
-        response.headers.set('Content-Security-Policy', headers['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'none'"));
-      }
       return response;
     }
-    const role = await identify(request, env);
-    if (role < 0) return fail(401, '入口无效');
-    if (request.method === 'GET' && path === '/api/messages') {
-      return env.ROOM.getByName('private-chat').fetch('https://internal/messages/' + role);
+
+    // The room only ever sees a SHA-256 of the link token, never the token itself.
+    const token = request.headers.get('Authorization')?.match(/^Bearer (.+)$/)?.[1] || '';
+    const forwarded = new Headers();
+    if (TOKEN.test(token)) forwarded.set('X-Token-Hash', await sha256Hex(token));
+
+    let body = null;
+    if (request.method === 'POST') {
+      body = await readBody(request);
+      if (!body) return fail(400, '请求格式无效');
+    } else if (request.method !== 'GET') {
+      return fail(405, '请求方式无效');
     }
-    if (request.method !== 'POST') return fail(405, '请求方式无效');
-    const body = await readBody(request);
-    if (!body) return fail(400, '请求格式无效');
-    return env.ROOM.getByName('private-chat').fetch(
-      'https://internal/' + (path === '/api/read' ? 'read/' : 'messages/') + role,
-      { method: 'POST', body: JSON.stringify(body) },
-    );
+    return env.ROOM.getByName(ROOM_NAME).fetch('https://room' + path + url.search, {
+      method: request.method,
+      headers: forwarded,
+      body: body && JSON.stringify(body),
+    });
   },
 };
-
-import { DurableObject } from "cloudflare:workers";
 
 export class Room extends DurableObject {
   constructor(ctx, env) {
@@ -93,12 +95,29 @@ export class Room extends DurableObject {
       sentAt INTEGER NOT NULL, readAt INTEGER, expiresAt INTEGER NOT NULL
     )`);
     this.sql.exec('CREATE INDEX IF NOT EXISTS expiry ON messages (expiresAt)');
+    this.sql.exec(`CREATE TABLE IF NOT EXISTS pairing (
+      only INTEGER PRIMARY KEY CHECK (only = 1), ownerHash TEXT NOT NULL, guestHash TEXT NOT NULL, createdAt INTEGER NOT NULL
+    )`);
+  }
+
+  pairing() {
+    return this.sql.exec('SELECT ownerHash, guestHash FROM pairing').toArray()[0] || null;
+  }
+
+  /** Returns 0 for the owner link, 1 for the guest link, or -1. */
+  roleOf(tokenHash, pairing) {
+    if (!pairing || !tokenHash) return -1;
+    // Check both, so timing does not reveal which one matched.
+    const owner = timingSafeEqualHex(tokenHash, pairing.ownerHash);
+    const guest = timingSafeEqualHex(tokenHash, pairing.guestHash);
+    return owner ? 0 : guest ? 1 : -1;
   }
 
   async cleanAndSchedule(now) {
     this.sql.exec('DELETE FROM messages WHERE expiresAt <= ?', now);
     const next = this.sql.exec('SELECT min(expiresAt) AS expiry FROM messages').one().expiry;
-    if (next !== null) await this.storage.setAlarm(next);
+    if (next === null) await this.storage.deleteAlarm();
+    else await this.storage.setAlarm(next);
   }
 
   async alarm() {
@@ -106,31 +125,64 @@ export class Room extends DurableObject {
   }
 
   async fetch(request) {
-    const [, action, rawRole] = new URL(request.url).pathname.split('/');
-    const role = Number(rawRole);
-    if (request.method === 'GET') {
-      const now = Date.now();
-      const messages = this.sql.exec('SELECT * FROM messages WHERE expiresAt > ? ORDER BY sentAt, rowid', now).toArray();
+    const url = new URL(request.url);
+    const path = url.pathname;
+    const now = Date.now();
+    const pairing = this.pairing();
+    const role = this.roleOf(request.headers.get('X-Token-Hash'), pairing);
+
+    if (path === '/api/status' && request.method === 'GET') {
+      return json({ ready: Boolean(pairing) });
+    }
+
+    if (path === '/api/setup' && request.method === 'POST') {
+      return this.setup(await request.json(), pairing, role, now);
+    }
+
+    if (role < 0) {
+      return fail(401, pairing ? '这条链接已失效' : '聊天室还没有设置', { reason: pairing ? 'link_invalid' : 'not_set_up' });
+    }
+
+    if (path === '/api/messages' && request.method === 'GET') {
+      // Every poll returns the state of every live message, but ciphertext only
+      // for messages sent at or after `since` (the newest one the client has).
+      const since = Number(url.searchParams.get('since')) || 0;
+      const messages = this.sql.exec(
+        `SELECT id, sender, sentAt, readAt, expiresAt,
+                CASE WHEN sentAt >= ? THEN iv END AS iv,
+                CASE WHEN sentAt >= ? THEN ciphertext END AS ciphertext
+         FROM messages WHERE expiresAt > ? ORDER BY sentAt, rowid`,
+        since, since, now,
+      ).toArray();
       return json({ now, role, messages });
     }
+
+    if (request.method !== 'POST') return fail(405, '请求方式无效');
     const body = await request.json();
-    const now = Date.now();
-    if (action === 'read') {
-      if (!Array.isArray(body.ids) || body.ids.length > 200 ||
-          !body.ids.every(id => typeof id === 'string' && ID.test(id))) return fail(400, '回执无效');
-      const receipts = {};
-      this.storage.transactionSync(() => {
-        for (const id of new Set(body.ids)) {
-          this.sql.exec('UPDATE messages SET readAt = ?, expiresAt = ? WHERE id = ? AND sender != ? AND readAt IS NULL AND expiresAt > ?',
-            now, now + 3 * HOUR, id, role, now);
-          const found = this.sql.exec('SELECT readAt, expiresAt FROM messages WHERE id = ? AND sender != ? AND expiresAt > ?',
-            id, role, now).toArray()[0];
-          if (found) receipts[id] = found;
-        }
-      });
-      await this.cleanAndSchedule(now);
-      return json({ now, receipts });
+    if (path === '/api/messages') return this.send(body, role, now);
+    if (path === '/api/read') return this.markRead(body, role, now);
+    if (path === '/api/delete') return this.takeBack(body, role, now);
+    return fail(404, '未找到接口');
+  }
+
+  async setup(body, pairing, role, now) {
+    const { ownerHash, guestHash } = body;
+    if (typeof ownerHash !== 'string' || typeof guestHash !== 'string' ||
+        !HASH.test(ownerHash) || !HASH.test(guestHash) || ownerHash === guestHash) {
+      return fail(400, '入口格式无效');
     }
+    // The first visitor to /setup/ claims the room. After that, only the owner
+    // link can replace the pair, and doing so wipes every stored message.
+    if (pairing && role !== 0) return fail(409, '聊天室已经设置过了', { reason: 'already_set_up' });
+    this.storage.transactionSync(() => {
+      this.sql.exec('DELETE FROM messages');
+      this.sql.exec('INSERT OR REPLACE INTO pairing VALUES (1, ?, ?, ?)', ownerHash, guestHash, now);
+    });
+    await this.storage.deleteAlarm();
+    return json({ ok: true }, 201);
+  }
+
+  async send(body, role, now) {
     if (typeof body.id !== 'string' || !ID.test(body.id) ||
         typeof body.iv !== 'string' || body.iv.length !== 16 || !B64.test(body.iv) ||
         typeof body.ciphertext !== 'string' || body.ciphertext.length < 24 ||
@@ -138,18 +190,46 @@ export class Room extends DurableObject {
       return fail(400, '消息格式无效');
     }
     this.sql.exec('DELETE FROM messages WHERE expiresAt <= ?', now);
-    const existing = this.sql.exec('SELECT sender, iv, ciphertext FROM messages WHERE id = ?', body.id).toArray()[0];
+    const existing = this.sql.exec('SELECT sender, iv, ciphertext, sentAt, readAt, expiresAt FROM messages WHERE id = ?', body.id).toArray()[0];
     if (existing) {
+      // A retry of a send whose response was lost: answer as if it just worked.
       if (existing.sender === role && existing.iv === body.iv && existing.ciphertext === body.ciphertext) {
-        await this.cleanAndSchedule(now);
-        return json({ now });
+        const { sentAt, readAt, expiresAt } = existing;
+        return json({ now, message: { id: body.id, sender: role, sentAt, readAt, expiresAt } });
       }
       return fail(409, '消息编号重复');
     }
-    if (this.sql.exec('SELECT count(*) AS count FROM messages').one().count >= 500) return fail(429, '暂存区已满');
+    if (this.sql.exec('SELECT count(*) AS count FROM messages').one().count >= MAX_MESSAGES) {
+      return fail(429, '暂存的消息太多了，请等旧消息到期后再发');
+    }
     this.sql.exec('INSERT INTO messages VALUES (?, ?, ?, ?, ?, NULL, ?)',
-      body.id, role, body.iv, body.ciphertext, now, now + 24 * HOUR);
+      body.id, role, body.iv, body.ciphertext, now, now + UNREAD_TTL);
     await this.cleanAndSchedule(now);
-    return json({ now }, 201);
+    return json({ now, message: { id: body.id, sender: role, sentAt: now, readAt: null, expiresAt: now + UNREAD_TTL } }, 201);
+  }
+
+  async markRead(body, role, now) {
+    if (!Array.isArray(body.ids) || body.ids.length > 200 ||
+        !body.ids.every(id => typeof id === 'string' && ID.test(id))) return fail(400, '回执无效');
+    const receipts = {};
+    this.storage.transactionSync(() => {
+      for (const id of new Set(body.ids)) {
+        this.sql.exec('UPDATE messages SET readAt = ?, expiresAt = ? WHERE id = ? AND sender != ? AND readAt IS NULL AND expiresAt > ?',
+          now, now + READ_TTL, id, role, now);
+        const found = this.sql.exec('SELECT readAt, expiresAt FROM messages WHERE id = ? AND sender != ? AND expiresAt > ?',
+          id, role, now).toArray()[0];
+        if (found) receipts[id] = found;
+      }
+    });
+    await this.cleanAndSchedule(now);
+    return json({ now, receipts });
+  }
+
+  async takeBack(body, role, now) {
+    if (typeof body.id !== 'string' || !ID.test(body.id)) return fail(400, '消息编号无效');
+    // Only the sender can take a message back. Taking back one that is already gone is fine.
+    this.sql.exec('DELETE FROM messages WHERE id = ? AND sender = ?', body.id, role);
+    await this.cleanAndSchedule(now);
+    return json({ now });
   }
 }
