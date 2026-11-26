@@ -1,0 +1,30 @@
+:root {
+  font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+  color: #e9efea;
+  background: #111916;
+  color-scheme: dark;
+}
+* { box-sizing: border-box; }
+body { margin: 0; }
+main { max-width: 48rem; height: 100dvh; margin: auto; display: grid; grid-template-rows: auto 1fr auto; background: #18221e; border-inline: 1px solid #34433b; }
+header { padding: clamp(1rem, 5vw, 2rem); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .75rem; border-bottom: 1px solid #34433b; }
+h1 { font-size: clamp(1.5rem, 5vw, 2rem); margin: 0 0 .3rem; font-weight: 650; letter-spacing: .08em; }
+header p, #status, small { color: #b8c9c0; font-size: .875rem; margin: 0; }
+#conversation { min-height: 0; overflow-y: auto; padding: 1rem clamp(1rem, 5vw, 2rem); }
+#conversation:has(#empty:not([hidden])) { display: grid; place-items: center; }
+#empty { color: #b8c9c0; text-align: center; }
+#messages { list-style: none; margin: 0; padding: 0; display: grid; gap: 1.15rem; }
+#messages:empty { display: none; }
+li { display: grid; justify-items: start; gap: .32rem; }
+li[data-mine="true"] { justify-items: end; }
+.bubble { max-width: min(86%, 36rem); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; padding: .75rem .95rem; border-radius: .9rem .9rem .9rem .25rem; background: #303d36; line-height: 1.55; }
+li[data-mine="true"] .bubble { color: #112219; background: #b3d3be; border-radius: .9rem .9rem .25rem .9rem; }
+form { border-top: 1px solid #34433b; padding: .9rem clamp(1rem, 5vw, 2rem) max(.9rem, env(safe-area-inset-bottom)); display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: .7rem; align-items: end; }
+textarea, button { font: inherit; border-radius: .65rem; }
+textarea { width: 100%; resize: none; border: 1px solid #4b6054; background: #111916; color: inherit; padding: .7rem; }
+button { border: 0; min-height: 2.75rem; padding: .55rem 1rem; font-weight: 650; background: #b3d3be; color: #112219; cursor: pointer; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid #d2eedb; outline-offset: 3px; }
+#error { grid-column: 1 / -1; color: #ffd0c0; margin: 0; }
+[hidden] { display: none !important; }
+.visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }

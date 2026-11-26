@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>两人之间</title>
+  <link rel="stylesheet" href="/chat.css">
+  <script type="module" src="/chat.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <div>
+        <h1>两人之间</h1>
+        <p>已读 3 小时 · 未读 24 小时</p>
+      </div>
+      <span id="status" role="status">等待连接</span>
+    </header>
+    <section id="conversation" aria-label="聊天">
+      <p id="empty">这里暂时没有消息</p>
+      <ol id="messages" aria-label="消息列表"></ol>
+    </section>
+    <form id="composer" hidden>
+      <label class="visually-hidden" for="draft">消息</label>
+      <textarea id="draft" rows="2" maxlength="4000" placeholder="写一条消息…" autocomplete="off" spellcheck="false" required></textarea>
+      <button id="send">发送</button>
+      <p id="error" role="status" hidden></p>
+    </form>
+  </main>
+</body>
+</html>
