@@ -19,6 +19,7 @@
 1. 登录 [Cloudflare Dashboard](https://dash.cloudflare.com/)，打开 **Workers & Pages → Create application → 导入 GitHub 仓库**。
 2. 选中 `wangyuanpei8-del/private-chat-tp`。Worker 名称填 `private-chat-tp`，生产分支选 `main`，构建命令留空，部署命令用 `npx wrangler deploy`。
 3. 点 **Save and Deploy**。之后每次合并到 `main` 都会自动部署。
+4. 建议在 Worker → Settings → Build 里关掉 **Builds for non-production branches**。非 `main` 分支的预览构建用的是 `wrangler preview`，它还不支持本项目用到的 Durable Object，会在 PR 上显示失败，但不影响正式网站。
 
 ### 2. 生成两条链接
 
