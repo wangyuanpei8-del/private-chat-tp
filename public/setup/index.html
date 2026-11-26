@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>设置入口 · 皮臀之间</title>
+  <link rel="stylesheet" href="/chat.css">
+  <script type="module" src="/setup.js"></script>
+</head>
+<body>
+  <main class="setup">
+    <header>
+      <div>
+        <h1>设置聊天入口</h1>
+        <p>皮臀之间</p>
+      </div>
+    </header>
+    <section aria-label="生成入口">
+      <p>首次使用时生成一对链接，把下面的两个哈希值保存为 Cloudflare Worker 的 Secret。生成过程只在当前浏览器里运行。</p>
+      <button id="generate" type="button">生成两个入口</button>
+      <div id="result" hidden>
+        <dl>
+          <dt><label for="owner-link">你的链接</label></dt>
+          <dd><input id="owner-link" readonly spellcheck="false" autocomplete="off"></dd>
+          <dt><label for="guest-link">对方的链接</label></dt>
+          <dd><input id="guest-link" readonly spellcheck="false" autocomplete="off"></dd>
+          <dt><label for="owner-hash">OWNER_HASH</label></dt>
+          <dd><input id="owner-hash" readonly spellcheck="false" autocomplete="off"></dd>
+          <dt><label for="guest-hash">GUEST_HASH</label></dt>
+          <dd><input id="guest-hash" readonly spellcheck="false" autocomplete="off"></dd>
+        </dl>
+        <p>先把两个哈希值保存到 Cloudflare。完整链接只留在你自己的设备上，把「对方的链接」发给对方。离开此页前请保存链接。</p>
+      </div>
+      <p id="notice" role="status"></p>
+    </section>
+  </main>
+</body>
+</html>

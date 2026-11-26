@@ -36,7 +36,15 @@ npx --yes wrangler@4 deploy
 
 ### 2. 生成并启用入口
 
-在仓库目录执行下面命令。把示例地址换成上一步得到的正式地址。如果前面用的是浏览器部署，先在本机克隆仓库。终端还没登录 Cloudflare 时，先运行 `npx --yes wrangler@4 login`。
+**浏览器方式｜无需安装 Node.js**
+
+1. 在正式网址后加 `/setup/`，打开后点击 **生成两个入口**。
+2. 回到 Cloudflare 的 Worker，进入 **Settings → Variables and Secrets**，分别把 `OWNER_HASH` 和 `GUEST_HASH` 添加为 **Secret**，保存并部署。只填生成页上的哈希值。
+3. 保存「你的链接」，把「对方的链接」发给对方。离开生成页前请保存完整链接。
+
+**终端方式**
+
+在仓库目录执行下面命令。把示例地址换成上一步得到的正式地址。终端还没登录 Cloudflare 时，先运行 `npx --yes wrangler@4 login`。
 
 ```sh
 node scripts/links.mjs https://private-chat-tp.example.workers.dev/
@@ -57,7 +65,7 @@ npx --yes wrangler@4 secret bulk .room-secrets.json
 ## 常见问题
 
 - **看到「等待专用链接」**：请确认打开的是完整主入口或来宾入口。
-- **看到「入口无效」**：请确认 `secret bulk` 上传成功，而且网址属于同一个 Worker。
+- **看到「入口无效」**：请确认两个 Secret 已保存并部署，而且网址属于同一个 Worker。
 - **生成入口时提示文件已存在**：脚本会保护已有的 `.room-secrets.json`。首次配置还没完成时，使用已有文件继续上传，并保留那次生成的链接。
 - **部署找不到仓库**：检查 Cloudflare 的 GitHub 授权是否包含这个私有仓库。用浏览器连接 GitHub 时，Worker 名称要与 `wrangler.jsonc` 中的名称一致。
 

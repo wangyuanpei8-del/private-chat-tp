@@ -28,3 +28,9 @@ button:disabled { opacity: .55; cursor: default; }
 #error { grid-column: 1 / -1; color: #ffd0c0; margin: 0; }
 [hidden] { display: none !important; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+
+.setup { min-height: 100dvh; height: auto; grid-template-rows: auto 1fr; }
+.setup section { padding: 1rem clamp(1rem, 5vw, 2rem) 2rem; line-height: 1.55; }
+.setup dt { margin-top: .9rem; }
+.setup dd { margin: .25rem 0 0; }
+.setup input { width: 100%; min-height: 2.5rem; padding: .45rem .65rem; border: 1px solid #4b6054; border-radius: .4rem; background: #111916; color: inherit; font: inherit; }

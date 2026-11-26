@@ -57,10 +57,13 @@ export default {
   async fetch(request, env) {
     const path = new URL(request.url).pathname;
     if (!['/api/messages', '/api/read'].includes(path)) {
-      if (request.method !== 'GET' || !['/', '/chat.js', '/chat.css'].includes(path)) return fail(404, '未找到页面');
+      if (request.method !== 'GET' || !['/', '/chat.js', '/chat.css', '/setup', '/setup/', '/setup.js'].includes(path)) return fail(404, '未找到页面');
       const asset = await env.ASSETS.fetch(request);
       const response = new Response(asset.body, asset);
       for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+      if (path === '/setup/' || path === '/setup') {
+        response.headers.set('Content-Security-Policy', headers['Content-Security-Policy'].replace("connect-src 'self'", "connect-src 'none'"));
+      }
       return response;
     }
     const role = await identify(request, env);
