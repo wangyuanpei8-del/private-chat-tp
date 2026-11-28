@@ -135,3 +135,28 @@ export function expiresAt(comment, meta) {
   if (meta.r === 1) return Date.parse(comment.updated_at) + READ_TTL;
   return Date.parse(comment.created_at) + UNREAD_TTL;
 }
+
+// ---------- device cache (IndexedDB key-value) ----------
+
+let dbPromise;
+function db() {
+  dbPromise ||= new Promise((resolve, reject) => {
+    const request = indexedDB.open('notes', 1);
+    request.onupgradeneeded = () => request.result.createObjectStore('kv');
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return dbPromise;
+}
+
+function kv(mode, action) {
+  return db().then(database => new Promise((resolve, reject) => {
+    const request = action(database.transaction('kv', mode).objectStore('kv'));
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  }));
+}
+
+export const cacheGet = key => kv('readonly', store => store.get(key));
+export const cacheSet = (key, value) => kv('readwrite', store => store.put(value, key));
+export const cacheDelete = key => kv('readwrite', store => store.delete(key));
