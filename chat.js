@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=12';
+} from './common.js?v=13';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -62,8 +62,9 @@ if (!window.isSecureContext || !crypto.subtle) {
   setStatus('无法打开', 'error');
   showEmpty('网页地址不对', '请通过 GitHub Pages 的地址打开（https://用户名.github.io/仓库名/）。');
 } else if (!link) {
-  setStatus('等待专用链接', 'idle');
+  setStatus('', 'idle');
   showEmpty(location.hash ? '链接不完整' : DEFAULT_TITLE, location.hash ? '请重新复制完整的链接，# 后面的所有字符都要带上。' : '');
+  offerPaste();
 } else {
   try { localStorage.setItem(SAVED_LINK, hash); } catch {}
   document.title = APP_TITLE;
@@ -74,6 +75,38 @@ if (!window.isSecureContext || !crypto.subtle) {
     setStatus('无法打开', 'error');
     showEmpty('链接里的密钥无法使用', '请检查专用链接是否完整复制。');
   });
+}
+
+// A home-screen app (iPhone especially) can open without the link and with its own empty storage:
+// let the person paste their link once; it is remembered on this device afterwards.
+function offerPaste() {
+  const box = document.createElement('form');
+  box.className = 'paste';
+  const input = document.createElement('input');
+  input.type = 'password';
+  input.placeholder = '粘贴你的专用链接';
+  input.autocomplete = 'off';
+  input.spellcheck = false;
+  const button = document.createElement('button');
+  button.type = 'submit';
+  button.textContent = '进入';
+  const note = document.createElement('p');
+  note.className = 'note';
+  note.textContent = '只需要粘贴一次，这台设备会记住。';
+  box.append(input, button, note);
+  box.addEventListener('submit', event => {
+    event.preventDefault();
+    const text = input.value.trim();
+    const at = text.indexOf('#');
+    const fragment = at >= 0 ? text.slice(at) : '';
+    if (!LINK_PATTERN.test(fragment)) {
+      note.textContent = '链接不完整，请把整条链接（包括 # 后面的部分）都复制过来。';
+      return;
+    }
+    try { localStorage.setItem(SAVED_LINK, fragment); } catch {}
+    location.replace(location.pathname + location.search + fragment);
+  });
+  empty.append(box);
 }
 
 async function start(role, issue, token, encodedKey) {

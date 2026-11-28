@@ -1,7 +1,6 @@
 {
   "name": "Notes",
   "short_name": "Notes",
-  "start_url": "./",
   "scope": "./",
   "display": "standalone",
   "background_color": "#151e1a",
