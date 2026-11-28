@@ -14,12 +14,12 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=9">
+  <link rel="stylesheet" href="chat.css?v=10">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
   </script>
-  <script type="module" src="chat.js?v=9"></script>
+  <script type="module" src="chat.js?v=10"></script>
 </head>
 <body>
   <main id="app">
@@ -42,6 +42,8 @@
       <ol id="messages" class="no-anim" aria-label="消息列表" aria-live="polite"></ol>
     </section>
 
+    <button id="jump" type="button" hidden>新消息 ↓</button>
+
     <div id="veil" hidden aria-hidden="true">
       <p>窗口不在前台，消息已遮住</p>
       <small>点一下或切回此窗口继续</small>
@@ -60,7 +62,7 @@
       <label class="visually-hidden" for="draft">消息</label>
       <textarea id="draft" rows="1" maxlength="4000" placeholder="发送消息…" autocomplete="off" spellcheck="false" enterkeyhint="send"></textarea>
       <button id="send" type="submit">发送</button>
-      <p id="hint"><span id="keys">Enter 发送 · Shift+Enter 换行 · 右键消息可回复、回应</span></p>
+      <p id="hint"><span id="keys">Enter 发送 · Shift+Enter 换行 · 右键消息：回复、回应、撤回</span></p>
       <p id="error" role="alert" hidden></p>
     </form>
   </main>
