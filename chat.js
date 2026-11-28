@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt,
-} from './common.js?v=9';
+} from './common.js?v=10';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -113,10 +113,16 @@ async function start(role, issue, token, encodedKey) {
   let pendingCounter = 0;
 
   const now = () => Date.now() + clockOffset;
-  const focused = () => document.visibilityState === 'visible' && document.hasFocus();
+  // "Looking at the page": visible, and not blurred since the last interaction.
+  let attention = document.hasFocus() || document.visibilityState === 'visible';
+  const focused = () => document.visibilityState === 'visible' && attention;
   const atBottom = () => panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
   const nameOf = who => names[who] || (who === role ? '我' : '对方');
-  const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; };
+  const jump = $('#jump');
+  let pinned = true; // user is at (or near) the bottom
+  const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; pinned = true; jump.hidden = true; };
+  panel.addEventListener('scroll', () => { pinned = atBottom(); if (pinned) jump.hidden = true; }, { passive: true });
+  jump.addEventListener('click', scrollToBottom);
 
   function learnClock(isoTime, startedAt) {
     const server = Date.parse(isoTime);
@@ -160,7 +166,8 @@ async function start(role, issue, token, encodedKey) {
   // Only comments created or edited since the newest one we have. 304s are free.
   async function fetchSince() {
     if (!maxUpdated) return false;
-    const url = `${base}/${issue}/comments?per_page=100&since=${encodeURIComponent(maxUpdated)}`;
+    const since = new Date(Date.parse(maxUpdated) - 2000).toISOString().replace(/\.\d+Z$/, 'Z');
+    const url = `${base}/${issue}/comments?per_page=100&since=${since}`;
     const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
     const result = await api('GET', url, null, headers);
     if (result.status === 304) return false;
@@ -237,7 +244,7 @@ async function start(role, issue, token, encodedKey) {
     try {
       await sync();
       failures = 0;
-      setStatus('已连接', 'ok');
+      setStatus('', 'ok');
       sweep();
       render();
       markRead();
@@ -374,7 +381,9 @@ async function start(role, issue, token, encodedKey) {
         const comment = comments.get(id);
         if (!comment) return;
         const meta = { ...comment.meta, r: stamp };
+        const startedAt = Date.now();
         const { data } = await api('PATCH', `${base}/comments/${id}`, { body: bodyFor(comment, meta) });
+        learnClock(data.updated_at, startedAt);
         store(data);
       })).then(() => {
         message.readAt = stamp;
@@ -584,7 +593,7 @@ async function start(role, issue, token, encodedKey) {
     const left = ms - now();
     if (left <= MINUTE) return '即将消失';
     if (left < HOUR) return Math.ceil(left / MINUTE) + ' 分钟后消失';
-    return Math.ceil(left / HOUR) + ' 小时后消失';
+    return Math.min(24, Math.max(1, Math.round(left / HOUR))) + ' 小时后消失';
   }
 
   const isEmojiOnly = text => text.length <= 12 && /^(\p{Extended_Pictographic}|\p{Emoji_Component}|‍|️|\s)+$/u.test(text) && !/^[\d\s#*]+$/.test(text);
@@ -601,20 +610,18 @@ async function start(role, issue, token, encodedKey) {
     return svg;
   }
 
-  function signature(m) {
-    return JSON.stringify([
-      m.pending ? m.state : 'ok', m.complete, m.stale, m.broken, Boolean(m.payload), m.readAt ? 1 : 0,
-      m.reactions, m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
-      armed === m.key, names,
-    ]);
-  }
+  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), m.reactions, names]);
+  const metaSignature = m => JSON.stringify([
+    m.pending ? m.state + m.tries : 'ok', m.readAt ? 1 : 0,
+    m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
+  ]);
 
   function ensureView(m) {
     let view = views.get(m.key);
     if (!view) {
       const li = document.createElement('li');
       li.className = 'msg';
-      view = { li, sig: '' };
+      view = { li, sig: '', metaSig: '' };
       views.set(m.key, view);
       attachGestures(li, () => view.message);
     }
@@ -625,10 +632,21 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function updateView(view, m) {
-    const sig = signature(m);
-    if (sig === view.sig) return;
-    view.sig = sig;
-    const mine = m.from === role;
+    const sig = bubbleSignature(m);
+    if (sig !== view.sig) {
+      view.sig = sig;
+      view.wrap = buildBubble(view, m);
+      view.metaSig = '';
+    }
+    const metaSig = metaSignature(m);
+    if (metaSig !== view.metaSig) {
+      view.metaSig = metaSig;
+      view.meta = buildMeta(m);
+    }
+    if (view.li.firstChild !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.wrap, view.meta);
+  }
+
+  function buildBubble(view, m) {
     const wrap = document.createElement('div');
     wrap.className = 'bubble-wrap';
     const bubble = document.createElement('div');
@@ -666,6 +684,7 @@ async function start(role, issue, token, encodedKey) {
             view.img.style.height = 'auto';
           }
           view.img.addEventListener('click', event => { event.stopPropagation(); openViewer(view.url); });
+          view.img.addEventListener('load', () => { if (pinned) scrollToBottom(); });
         }
         bubble.append(view.img);
       }
@@ -687,7 +706,11 @@ async function start(role, issue, token, encodedKey) {
       badge.title = Object.entries(m.reactions).map(([who, emoji]) => nameOf(who) + ' ' + emoji).join('，');
       wrap.append(badge);
     }
+    return wrap;
+  }
 
+  function buildMeta(m) {
+    const mine = m.from === role;
     const meta = document.createElement('small');
     meta.className = 'meta';
     const add = (text, className) => {
@@ -719,7 +742,7 @@ async function start(role, issue, token, encodedKey) {
       meta.append(ring(m));
       add(remaining(m.expiresAt));
     }
-    view.li.replaceChildren(wrap, meta);
+    return meta;
   }
 
   function dayNode(label) {
@@ -738,17 +761,22 @@ async function start(role, issue, token, encodedKey) {
     document.title = unread && !focused() ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
     updateVeil();
 
-    const stick = atBottom();
+    const stick = pinned;
+    const before = list.children.length;
     const nodes = [];
     let lastDay = '';
-    for (const m of all) {
+    all.forEach((m, index) => {
       const day = dayOf(m.sentAt);
       if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
+      const next = all[index + 1];
+      const grouped = Boolean(next && !m.pending && !next.pending && next.from === m.from
+        && next.sentAt - m.sentAt < 3 * MINUTE && dayOf(next.sentAt) === day && (m.readAt ? 1 : 0) === (next.readAt ? 1 : 0));
       const view = ensureView(m);
-      if (force) view.sig = '';
+      view.li.classList.toggle('grouped', grouped);
+      if (force) { view.sig = ''; view.metaSig = ''; }
       updateView(view, m);
       nodes.push(view.li);
-    }
+    });
     nodes.forEach((node, index) => { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
     while (list.children.length > nodes.length) list.lastChild.remove();
     const keep = new Set(all.map(m => m.key));
@@ -762,6 +790,7 @@ async function start(role, issue, token, encodedKey) {
     empty.hidden = all.length > 0;
     if (!all.length) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
     if (stick) scrollToBottom();
+    else if (list.children.length > before && all.length && all[all.length - 1].from === other) jump.hidden = false;
     if (list.classList.contains('no-anim')) requestAnimationFrame(() => list.classList.remove('no-anim'));
   }
 
@@ -869,6 +898,9 @@ async function start(role, issue, token, encodedKey) {
     let dx = 0;
     let tracking = false;
 
+    li.addEventListener('click', event => {
+      if (li.classList.contains('grouped') && !event.target.closest('img, .quote, button')) li.classList.toggle('peek');
+    });
     li.addEventListener('contextmenu', event => {
       event.preventDefault();
       openMenu(getMessage(), li.querySelector('.bubble') || li);
@@ -1132,10 +1164,13 @@ async function start(role, issue, token, encodedKey) {
     if (focused()) poll();
     else schedule();
   }
-  window.addEventListener('focus', onAttention);
-  window.addEventListener('blur', onAttention);
-  document.addEventListener('visibilitychange', onAttention);
-  veil.addEventListener('pointerdown', () => { window.focus(); setTimeout(onAttention, 50); });
+  const look = () => { if (!attention) { attention = true; onAttention(); } };
+  window.addEventListener('focus', () => { attention = true; onAttention(); });
+  window.addEventListener('blur', () => { attention = false; onAttention(); });
+  document.addEventListener('visibilitychange', () => { attention = document.visibilityState === 'visible'; onAttention(); });
+  document.addEventListener('pointerdown', look, true);
+  document.addEventListener('keydown', look, true);
+  veil.addEventListener('pointerdown', () => { window.focus(); attention = true; onAttention(); });
   setInterval(() => { sweep(); render(); }, 30000);
 
   setTheme(currentTheme());
