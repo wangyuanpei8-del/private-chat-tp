@@ -46,15 +46,6 @@
   --field-line: #c5d3cb;
   color-scheme: light;
 }
-@media (prefers-color-scheme: light) {
-  :root:not([data-theme]) {
-    --bg: #e9efeb; --panel: #f7faf8; --raised: #ffffff; --line: #d8e2dc; --text: #17231d; --muted: #5f7369;
-    --theirs: #ffffff; --theirs-text: #17231d; --mine: #2f6b4b; --mine-text: #f3fbf6; --accent: #2f6b4b; --accent-text: #f3fbf6;
-    --ok: #24935a; --warn: #b7791f; --danger: #c2412d; --shadow: 0 10px 30px rgb(30 50 40 / .18); --field: #ffffff; --field-line: #c5d3cb;
-    color-scheme: light;
-  }
-}
-
 * { box-sizing: border-box; }
 html, body { height: 100%; }
 body { margin: 0; overscroll-behavior: none; background: var(--bg); transition: background .25s; }
