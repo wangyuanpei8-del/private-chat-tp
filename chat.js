@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=13';
+} from './common.js?v=14';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -25,7 +25,6 @@ const POLL_VISIBLE = 4000;
 const POLL_HIDDEN = 30000;
 const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
-const EMOJI = '😀 😂 🤣 😊 😍 🥰 😘 😋 😎 🤔 😴 😭 😅 😡 🥺 😳 🙄 😏 🤗 🤭 😱 🥲 🤤 😇 👍 👎 👏 🙏 💪 🤝 👌 ✌️ 🫶 👀 ❤️ 💔 🔥 ✨ 🎉 🌹 ☕ 🍜 🍺 🍰 🐶 🐱 🐷 🌙 ☀️ 🌧️ 💤 ✅ ❌ ❓ ‼️ 💯 🤦 🤷 🙈 👋'.split(' ');
 const SAVED_LINK = 'notes-link';
 const THEME = 'notes-theme';
 const NOTIFY = 'notes-notify';
@@ -592,7 +591,6 @@ async function start(role, issue, token, encodedKey) {
     queue({ text, reply: takeReply() });
     draft.value = '';
     resize();
-    closeEmoji();
   }
 
   async function sendImage(file) {
@@ -1035,20 +1033,146 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { closeMenu(); closeEmoji(); $('#viewer')?.remove(); }
+    if (event.key === 'Escape') { closeMenu(); $('#viewer')?.remove(); }
   });
   panel.addEventListener('scroll', () => { if (menu && !menu.classList.contains('settings')) closeMenu(); }, { passive: true });
 
+  // Full-screen image: pinch or double-tap to zoom the picture only, drag to move it,
+  // tap or swipe down to close. The chat page itself never zooms.
   function openViewer(url) {
     if (!url) return;
+    $('#viewer')?.remove();
     const viewer = document.createElement('div');
     viewer.id = 'viewer';
     const img = new Image();
     img.src = url;
     img.alt = '图片';
-    viewer.append(img);
-    viewer.addEventListener('click', () => viewer.remove());
+    img.draggable = false;
+    const close = document.createElement('button');
+    close.type = 'button';
+    close.className = 'icon';
+    close.setAttribute('aria-label', '关闭');
+    close.textContent = '✕';
+    viewer.append(img, close);
     document.body.append(viewer);
+
+    const MAX = 5;
+    let scale = 1, tx = 0, ty = 0;
+    const points = new Map();
+    let pinch = null, drag = null, moved = false, downAt = 0, lastTap = 0, tapTimer = 0;
+
+    const center = () => ({ x: innerWidth / 2, y: innerHeight / 2 });
+    function clamp() {
+      const w = img.offsetWidth * scale, h = img.offsetHeight * scale;
+      const mx = Math.max(0, (w - innerWidth) / 2), my = Math.max(0, (h - innerHeight) / 2);
+      tx = Math.min(mx, Math.max(-mx, tx));
+      ty = Math.min(my, Math.max(-my, ty));
+    }
+    function apply(animate) {
+      img.style.transition = animate ? 'transform .22s ease' : 'none';
+      img.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+    }
+    function zoomAt(x, y, next) {
+      const c = center();
+      const px = (x - c.x - tx) / scale, py = (y - c.y - ty) / scale;
+      scale = next;
+      tx = x - c.x - scale * px;
+      ty = y - c.y - scale * py;
+      if (scale <= 1) { scale = 1; tx = 0; ty = 0; }
+      clamp();
+    }
+    const dismiss = () => { clearTimeout(tapTimer); viewer.remove(); };
+
+    close.addEventListener('click', event => { event.stopPropagation(); dismiss(); });
+    viewer.addEventListener('pointerdown', event => {
+      if (event.target === close) return;
+      viewer.setPointerCapture?.(event.pointerId);
+      points.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (points.size === 1) {
+        moved = false;
+        downAt = Date.now();
+        drag = { x: event.clientX, y: event.clientY, tx, ty };
+      } else if (points.size === 2) {
+        const [a, b] = [...points.values()];
+        pinch = { d: Math.hypot(a.x - b.x, a.y - b.y) || 1, scale, tx, ty, mx: (a.x + b.x) / 2, my: (a.y + b.y) / 2 };
+        moved = true;
+      }
+    });
+    viewer.addEventListener('pointermove', event => {
+      if (!points.has(event.pointerId)) return;
+      points.set(event.pointerId, { x: event.clientX, y: event.clientY });
+      if (pinch && points.size >= 2) {
+        const [a, b] = [...points.values()];
+        const d = Math.hypot(a.x - b.x, a.y - b.y);
+        const mx = (a.x + b.x) / 2, my = (a.y + b.y) / 2;
+        const c = center();
+        const px = (pinch.mx - c.x - pinch.tx) / pinch.scale, py = (pinch.my - c.y - pinch.ty) / pinch.scale;
+        scale = Math.min(MAX, Math.max(.6, pinch.scale * d / pinch.d));
+        tx = mx - c.x - scale * px;
+        ty = my - c.y - scale * py;
+        apply(false);
+      } else if (drag) {
+        const dx = event.clientX - drag.x, dy = event.clientY - drag.y;
+        if (Math.hypot(dx, dy) > 8) moved = true;
+        if (scale > 1) {
+          tx = drag.tx + dx;
+          ty = drag.ty + dy;
+          clamp();
+          apply(false);
+        } else if (moved) {
+          // Swipe down (or up) to close.
+          ty = dy;
+          viewer.style.background = `rgb(0 0 0 / ${Math.max(.3, .88 - Math.abs(dy) / 500)})`;
+          apply(false);
+        }
+      }
+    });
+    function end(event) {
+      if (!points.delete(event.pointerId)) return;
+      if (points.size === 1 && pinch) {
+        // One finger left after a pinch: continue as a drag from here.
+        pinch = null;
+        const [p] = [...points.values()];
+        drag = { x: p.x, y: p.y, tx, ty };
+        return;
+      }
+      if (points.size) return;
+      const wasPinch = !!pinch;
+      pinch = null;
+      drag = null;
+      if (scale < 1 || wasPinch) {
+        if (scale < 1.05) { scale = 1; tx = 0; ty = 0; }
+        clamp();
+        apply(true);
+        return;
+      }
+      if (scale === 1 && moved) {
+        if (Math.abs(ty) > 110) return dismiss();
+        ty = 0;
+        viewer.style.background = '';
+        apply(true);
+        return;
+      }
+      if (moved || Date.now() - downAt > 350) return;
+      // Tap: double-tap zooms in/out, single tap closes.
+      const now = Date.now();
+      if (now - lastTap < 300) {
+        clearTimeout(tapTimer);
+        lastTap = 0;
+        zoomAt(event.clientX, event.clientY, scale > 1 ? 1 : 2.5);
+        apply(true);
+      } else {
+        lastTap = now;
+        tapTimer = setTimeout(dismiss, 300);
+      }
+    }
+    viewer.addEventListener('pointerup', end);
+    viewer.addEventListener('pointercancel', end);
+    viewer.addEventListener('wheel', event => {
+      event.preventDefault();
+      zoomAt(event.clientX, event.clientY, Math.min(MAX, Math.max(1, scale * Math.exp(-event.deltaY / 300))));
+      apply(false);
+    }, { passive: false });
   }
 
   // ---------- settings menu ----------
@@ -1185,32 +1309,6 @@ async function start(role, issue, token, encodedKey) {
     draft.style.height = draft.scrollHeight + 2 + 'px';
   }
 
-  const emojiPanel = $('#emoji-panel');
-  const emojiToggle = $('#emoji-toggle');
-  for (const emoji of EMOJI) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.textContent = emoji;
-    button.addEventListener('click', () => insertText(emoji));
-    emojiPanel.append(button);
-  }
-  function insertText(text) {
-    const start = draft.selectionStart ?? draft.value.length;
-    const end = draft.selectionEnd ?? draft.value.length;
-    draft.setRangeText(text, start, end, 'end');
-    resize();
-    if (!matchMedia('(pointer: coarse)').matches) draft.focus({ preventScroll: true });
-  }
-  function closeEmoji() {
-    emojiPanel.hidden = true;
-    emojiToggle.setAttribute('aria-expanded', 'false');
-  }
-  emojiToggle.addEventListener('click', () => {
-    emojiPanel.hidden = !emojiPanel.hidden;
-    emojiToggle.setAttribute('aria-expanded', String(!emojiPanel.hidden));
-    if (!emojiPanel.hidden) draft.blur();
-  });
-
   const fileInput = $('#file');
   $('#attach').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
@@ -1233,7 +1331,6 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   draft.addEventListener('input', resize);
-  draft.addEventListener('focus', closeEmoji);
 
   // ---------- attention ----------
 
