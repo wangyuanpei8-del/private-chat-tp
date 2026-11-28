@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt,
-} from './common.js?v=10';
+} from './common.js?v=11';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -19,8 +19,8 @@ const veil = $('#veil');
 const more = $('#more');
 
 const MINUTE = 60 * 1000;
-const POLL_FOCUSED = 3000;
-const POLL_VISIBLE = 10000;
+const POLL_FOCUSED = 2000;
+const POLL_VISIBLE = 4000;
 const POLL_HIDDEN = 30000;
 const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
@@ -224,12 +224,18 @@ async function start(role, issue, token, encodedKey) {
     let changed = false;
     if (needFull) {
       await fetchFull();
+      await fetchIssue();
       needFull = false;
       changed = true;
     } else {
-      changed = await fetchSince();
+      // Both requests at once: on a slow connection this halves the time to notice a change.
+      [changed] = await Promise.all([fetchSince(), fetchIssue()]);
+      if (needFull) {
+        await fetchFull();
+        needFull = false;
+        changed = true;
+      }
     }
-    await fetchIssue();
     if (commentCount >= 0 && commentCount !== comments.size) {
       await fetchFull();
       changed = true;
