@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
+  <title>设置 · 皮臀之间</title>
+  <link rel="stylesheet" href="../chat.css">
+  <script type="module" src="setup.js"></script>
+</head>
+<body>
+  <main class="setup">
+    <header>
+      <div>
+        <h1>设置聊天室</h1>
+        <p>皮臀之间</p>
+      </div>
+    </header>
+    <section>
+      <p>先在 GitHub 生成一个只能读写本仓库 Issues 的令牌（步骤见仓库 README），粘贴到下面，再点「生成链接」。令牌只放进两条链接里，不会上传到别处。</p>
+      <div class="field">
+        <label for="token">GitHub 令牌（github_pat_ 开头）</label>
+        <div class="row"><input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="github_pat_…"><button id="create" type="button">生成链接</button></div>
+      </div>
+      <p class="note">每点一次都会新开一个聊天室，旧链接里的消息照样按时间自动删除。想让旧链接彻底失效，去 GitHub 删掉旧令牌即可。</p>
+
+      <p id="notice" role="status"></p>
+
+      <div id="result" hidden>
+        <div class="field">
+          <label for="link-a">你的链接，自己保存好</label>
+          <div class="row"><input id="link-a" readonly spellcheck="false"><button type="button" data-copy="link-a">复制</button></div>
+        </div>
+        <div class="field">
+          <label for="link-b">对方的链接，私下发给对方</label>
+          <div class="row"><input id="link-b" readonly spellcheck="false"><button type="button" data-copy="link-b">复制</button></div>
+        </div>
+        <p class="note">链接就是钥匙：拿到链接的人就能看到和发送消息。这个页面关掉后链接不会再显示，请先存好。</p>
+        <p><a id="open" href="../">打开聊天室 →</a></p>
+      </div>
+    </section>
+  </main>
+</body>
+</html>

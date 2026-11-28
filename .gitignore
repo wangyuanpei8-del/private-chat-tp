@@ -1,5 +1,2 @@
 node_modules/
-.wrangler/
-.dev.vars*
 .env*
-.room-secrets.json

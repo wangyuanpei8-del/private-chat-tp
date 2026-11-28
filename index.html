@@ -6,17 +6,18 @@
   <meta name="color-scheme" content="dark">
   <meta name="theme-color" content="#18221e">
   <meta name="referrer" content="no-referrer">
+  <meta name="robots" content="noindex">
   <title>皮臀之间</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23b3d3be'/%3E%3Cpath d='M8 11h16v9H15l-5 4v-4H8z' fill='%23112219'/%3E%3C/svg%3E">
-  <link rel="stylesheet" href="/chat.css">
-  <script type="module" src="/chat.js"></script>
+  <link rel="stylesheet" href="chat.css">
+  <script type="module" src="chat.js"></script>
 </head>
 <body>
   <main id="app">
     <header>
       <div>
         <h1>皮臀之间</h1>
-        <p>端到端加密 · 阅后 3 小时消失</p>
+        <p>端到端加密 · 已读 3 小时 / 未读 24 小时后消失</p>
       </div>
       <span id="status" role="status" data-state="idle">等待连接</span>
     </header>
@@ -25,13 +26,10 @@
       <div id="empty">
         <p id="empty-title">这里暂时没有消息</p>
         <p id="empty-detail"></p>
-        <p id="setup-hint" hidden><a href="/setup/">去设置 →</a></p>
-        <button id="retry" type="button" class="ghost" hidden>重新连接</button>
+        <p id="setup-hint" hidden><a href="setup/">去设置 →</a></p>
       </div>
       <ol id="messages" aria-label="消息列表" aria-live="polite"></ol>
     </section>
-
-    <button id="jump" type="button" hidden>有新消息 ↓</button>
 
     <div id="veil" hidden aria-hidden="true">
       <p>窗口不在前台，消息已遮住</p>
@@ -42,7 +40,7 @@
       <label class="visually-hidden" for="draft">消息</label>
       <textarea id="draft" rows="1" maxlength="4000" placeholder="写一条消息…" autocomplete="off" spellcheck="false" enterkeyhint="send"></textarea>
       <button id="send" type="submit">发送</button>
-      <p id="hint"><span id="count"></span><span id="keys">Enter 发送 · Shift+Enter 换行</span></p>
+      <p id="hint"><span id="keys">Enter 发送 · Shift+Enter 换行</span></p>
       <p id="error" role="alert" hidden></p>
     </form>
   </main>
