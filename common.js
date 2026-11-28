@@ -66,22 +66,48 @@ export async function importKey(encoded) {
   return crypto.subtle.importKey('raw', fromBase64Url(encoded), 'AES-GCM', false, ['encrypt', 'decrypt']);
 }
 
-const aad = from => encoder.encode('pc1|' + from);
+const aad = label => encoder.encode(label);
 
-export async function encrypt(key, from, text) {
+// AES-GCM over raw bytes; output is base64(iv || ciphertext).
+export async function encryptBytes(key, label, bytes) {
   const iv = crypto.getRandomValues(new Uint8Array(12));
-  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(from) }, key, encoder.encode(text)));
+  const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: aad(label) }, key, bytes));
   const out = new Uint8Array(iv.length + sealed.length);
   out.set(iv);
   out.set(sealed, iv.length);
   return toBase64(out);
 }
 
-export async function decrypt(key, from, cipher) {
+export async function decryptBytes(key, label, cipher) {
   const bytes = fromBase64(cipher);
-  const plain = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(from) }, key, bytes.slice(12));
-  return decoder.decode(plain);
+  return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(label) }, key, bytes.slice(12)));
 }
+
+export const encrypt = (key, from, text) => encryptBytes(key, 'pc1|' + from, encoder.encode(text));
+export const decrypt = async (key, from, cipher) => decoder.decode(await decryptBytes(key, 'pc1|' + from, cipher));
+export const encryptJson = (key, label, value) => encryptBytes(key, label, encoder.encode(JSON.stringify(value)));
+export const decryptJson = async (key, label, cipher) => JSON.parse(decoder.decode(await decryptBytes(key, label, cipher)));
+
+// Message payload (meta.k === 'j'): [4-byte header length][header JSON][optional binary, e.g. an image].
+export function packPayload(header, data = new Uint8Array(0)) {
+  const json = encoder.encode(JSON.stringify(header));
+  const out = new Uint8Array(4 + json.length + data.length);
+  new DataView(out.buffer).setUint32(0, json.length);
+  out.set(json, 4);
+  out.set(data, 4 + json.length);
+  return out;
+}
+
+export function unpackPayload(bytes) {
+  const length = new DataView(bytes.buffer, bytes.byteOffset).getUint32(0);
+  return { header: JSON.parse(decoder.decode(bytes.subarray(4, 4 + length))), data: bytes.subarray(4 + length) };
+}
+
+// GitHub caps a comment at 65536 characters; long ciphertexts are split across comments.
+export const CHUNK_CHARS = 60000;
+
+// Shared settings (nicknames) live encrypted in the issue body after this marker.
+export const CONFIG_MARK = 'pc1cfg ';
 
 // Comment body: "pc1 {json meta}\n<ciphertext>". The meta stays readable so the
 // cleanup workflow can tell when a message expires without the key.
@@ -102,7 +128,10 @@ export function parseBody(body) {
   }
 }
 
-// When a comment disappears, in server time (ms).
+// When a comment disappears, in server time (ms). meta.r is the read time in ms;
+// older messages used r: 1 and the comment's updated_at as the read time.
 export function expiresAt(comment, meta) {
-  return meta.r ? Date.parse(comment.updated_at) + READ_TTL : Date.parse(comment.created_at) + UNREAD_TTL;
+  if (meta.r > 1) return meta.r + READ_TTL;
+  if (meta.r === 1) return Date.parse(comment.updated_at) + READ_TTL;
+  return Date.parse(comment.created_at) + UNREAD_TTL;
 }

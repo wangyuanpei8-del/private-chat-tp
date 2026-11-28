@@ -1,5 +1,7 @@
 import {
-  LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, repoFromLocation, makeApi, importKey, encrypt, decrypt, formatBody, parseBody, expiresAt,
+  LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
+  repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
+  packPayload, unpackPayload, formatBody, parseBody, expiresAt,
 } from './common.js';
 
 const $ = selector => document.querySelector(selector);
@@ -14,13 +16,17 @@ const empty = $('#empty');
 const emptyTitle = $('#empty-title');
 const emptyDetail = $('#empty-detail');
 const veil = $('#veil');
+const more = $('#more');
 
-const link = LINK_PATTERN.exec(location.hash);
-const APP_TITLE = (link?.[5] && decodeName(link[5])) || DEFAULT_TITLE;
 const MINUTE = 60 * 1000;
 const POLL_FOCUSED = 3000;
 const POLL_VISIBLE = 10000;
-const POLL_HIDDEN = 60000;
+const POLL_HIDDEN = 30000;
+const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
+const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
+const EMOJI = '😀 😂 🤣 😊 😍 🥰 😘 😋 😎 🤔 😴 😭 😅 😡 🥺 😳 🙄 😏 🤗 🤭 😱 🥲 🤤 😇 👍 👎 👏 🙏 💪 🤝 👌 ✌️ 🫶 👀 ❤️ 💔 🔥 ✨ 🎉 🌹 ☕ 🍜 🍺 🍰 🐶 🐱 🐷 🌙 ☀️ 🌧️ 💤 ✅ ❌ ❓ ‼️ 💯 🤦 🤷 🙈 👋'.split(' ');
+const SAVED_LINK = 'notes-link';
+const THEME = 'notes-theme';
 
 function setStatus(text, state) {
   status.textContent = text;
@@ -33,8 +39,19 @@ function showEmpty(title, detail = '') {
   empty.hidden = false;
 }
 
-window.addEventListener('hashchange', () => location.reload());
+// A saved link lets the home-screen icon open straight into the chat.
+let hash = location.hash;
+try {
+  const saved = localStorage.getItem(SAVED_LINK);
+  if (!hash && saved && LINK_PATTERN.test(saved)) {
+    history.replaceState(null, '', saved);
+    hash = saved;
+  }
+} catch {}
+const link = LINK_PATTERN.exec(hash);
+const APP_TITLE = (link?.[5] && decodeName(link[5])) || DEFAULT_TITLE;
 const repo = repoFromLocation();
+window.addEventListener('hashchange', () => location.reload());
 
 if (!window.isSecureContext || !crypto.subtle) {
   setStatus('无法打开', 'error');
@@ -46,10 +63,12 @@ if (!window.isSecureContext || !crypto.subtle) {
   setStatus('等待专用链接', 'idle');
   showEmpty(location.hash ? '链接不完整' : DEFAULT_TITLE, location.hash ? '请重新复制完整的链接，# 后面的所有字符都要带上。' : '');
 } else {
+  try { localStorage.setItem(SAVED_LINK, hash); } catch {}
   document.title = APP_TITLE;
   $('#name').textContent = APP_TITLE;
-  $('#tagline').hidden = false;
-  start(...link.slice(1, 5)).catch(() => {
+  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  start(...link.slice(1, 5)).catch(error => {
+    console.error(error);
     setStatus('无法打开', 'error');
     showEmpty('链接里的密钥无法使用', '请检查专用链接是否完整复制。');
   });
@@ -59,95 +78,167 @@ async function start(role, issue, token, encodedKey) {
   const key = await importKey(encodedKey);
   const api = makeApi(token);
   const base = `/repos/${repo}/issues`;
+  const other = role === 'a' ? 'b' : 'a';
 
-  /** id -> { id, from, text, broken, sentAt, read, readAt, expiresAt, cipher } */
+  /** comment id -> { id, meta, cipher, created, updated, raw } (meta null if not ours) */
+  const comments = new Map();
+  /** key -> message */
   const messages = new Map();
-  const decrypted = new Map(); // comment id -> text (or null if it failed)
+  /** key -> pending outgoing message */
+  const pending = new Map();
+  /** key -> { li, sig, img, url } */
+  const views = new Map();
+  const dayNodes = new Map();
+  const payloadCache = new Map();
+  const reactionCache = new Map();
   const deleting = new Set();
-  const marking = new Set();
-  let etag = null;
-  let clockOffset = 0; // server time minus local time, learned from our own writes
+  const busyIds = new Set();
+  const notified = new Set();
+
+  let names = { a: '', b: '' };
+  let issueBody = '';
+  let issueEtag = null;
+  let commentCount = -1;
+  let sinceState = { url: '', etag: null };
+  let maxUpdated = null;
+  let needFull = true;
+  let clockOffset = 0;
   let pollTimer;
-  let busy = false;
+  let syncing = false;
   let failures = 0;
-  let renderedSignature = '';
-  let armed = null; // id of a message whose 撤回 was tapped once
+  let firstLoad = true;
+  let replyTo = null;
+  let armed = null;
+  let pendingCounter = 0;
 
   const now = () => Date.now() + clockOffset;
   const focused = () => document.visibilityState === 'visible' && document.hasFocus();
-  const atBottom = () => panel.scrollHeight - panel.scrollTop - panel.clientHeight < 80;
+  const atBottom = () => panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
+  const nameOf = who => names[who] || (who === role ? '我' : '对方');
+  const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; };
 
-  function learnClock(isoTime, sentAt) {
+  function learnClock(isoTime, startedAt) {
     const server = Date.parse(isoTime);
-    if (!Number.isNaN(server) && Date.now() - sentAt < 5000) clockOffset = server - Date.now();
+    if (!Number.isNaN(server) && Date.now() - startedAt < 4000) clockOffset = server - Date.now();
   }
 
-  // ---------- loading ----------
+  function updateHeader() {
+    const tagline = $('#tagline');
+    tagline.textContent = `和 ${nameOf(other)} 的对话 · 端到端加密`;
+    tagline.hidden = false;
+    draft.placeholder = `发给 ${nameOf(other)}…`;
+  }
 
-  async function fetchComments() {
+  // ---------- GitHub sync ----------
+
+  function store(raw) {
+    const parsed = parseBody(raw.body);
+    comments.set(raw.id, {
+      id: raw.id,
+      meta: parsed?.meta ?? null,
+      cipher: parsed?.cipher ?? '',
+      created: Date.parse(raw.created_at),
+      updated: Date.parse(raw.updated_at),
+      raw,
+    });
+    if (!maxUpdated || raw.updated_at > maxUpdated) maxUpdated = raw.updated_at;
+  }
+
+  async function fetchFull() {
     const all = [];
     for (let page = 1; ; page++) {
-      const headers = page === 1 && etag ? { 'If-None-Match': etag } : {};
-      const result = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`, null, headers);
-      if (result.status === 304) return null;
-      if (page === 1) etag = result.headers.get('ETag');
-      all.push(...result.data);
-      if (result.data.length < 100) break;
+      const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`);
+      all.push(...data);
+      if (data.length < 100) break;
     }
-    if (all.length >= 100) etag = null; // a new comment lands on the last page; page 1's ETag would not change
-    return all;
+    comments.clear();
+    maxUpdated = null;
+    for (const raw of all) store(raw);
+    sinceState = { url: '', etag: null };
   }
 
-  async function ingest(comments) {
-    const seen = new Set();
-    for (const comment of comments) {
-      const parsed = parseBody(comment.body);
-      if (!parsed) continue;
-      const { meta, cipher } = parsed;
-      seen.add(comment.id);
-      const expiry = expiresAt(comment, meta);
-      if (expiry <= now()) {
-        remove(comment.id, true);
-        continue;
-      }
-      if (!decrypted.has(comment.id)) {
-        decrypted.set(comment.id, await decrypt(key, meta.f, cipher).catch(() => null));
-      }
-      const text = decrypted.get(comment.id);
-      messages.set(comment.id, {
-        id: comment.id,
-        from: meta.f,
-        text,
-        broken: text === null,
-        cipher,
-        sentAt: Date.parse(comment.created_at),
-        read: Boolean(meta.r),
-        readAt: meta.r ? Date.parse(comment.updated_at) : null,
-        expiresAt: expiry,
-      });
+  // Only comments created or edited since the newest one we have. 304s are free.
+  async function fetchSince() {
+    if (!maxUpdated) return false;
+    const url = `${base}/${issue}/comments?per_page=100&since=${encodeURIComponent(maxUpdated)}`;
+    const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
+    const result = await api('GET', url, null, headers);
+    if (result.status === 304) return false;
+    sinceState = { url, etag: result.headers.get('ETag') };
+    if (result.data.length >= 100) { needFull = true; return false; }
+    let changed = false;
+    for (const raw of result.data) {
+      const known = comments.get(raw.id);
+      if (!known || known.raw.updated_at !== raw.updated_at || known.raw.body !== raw.body) changed = true;
+      store(raw);
     }
-    for (const id of messages.keys()) if (!seen.has(id)) messages.delete(id);
+    return changed;
   }
 
-  function remove(id, quiet) {
-    messages.delete(id);
-    if (deleting.has(id)) return;
-    deleting.add(id);
-    api('DELETE', `${base}/comments/${id}`).catch(error => {
-      if (error.status !== 404 && !quiet) showError('删除失败，请稍后再试');
-    }).finally(() => deleting.delete(id));
+  // The issue itself: comment count (to notice deletions) and the encrypted nicknames.
+  async function fetchIssue() {
+    const result = await api('GET', `${base}/${issue}`, null, issueEtag ? { 'If-None-Match': issueEtag } : {});
+    if (result.status === 304) return;
+    issueEtag = result.headers.get('ETag');
+    commentCount = result.data.comments;
+    if (result.data.body !== issueBody) {
+      issueBody = result.data.body || '';
+      await loadConfig();
+    }
+  }
+
+  async function loadConfig() {
+    const at = issueBody.indexOf(CONFIG_MARK);
+    if (at < 0) return;
+    try {
+      const config = await decryptJson(key, 'pc1cfg', issueBody.slice(at + CONFIG_MARK.length).trim());
+      names = { a: String(config.names?.a || '').slice(0, 30), b: String(config.names?.b || '').slice(0, 30) };
+      updateHeader();
+      for (const view of views.values()) view.sig = '';
+      render();
+    } catch {}
+  }
+
+  async function saveNames(next) {
+    const cipher = await encryptJson(key, 'pc1cfg', { names: next });
+    const { data } = await api('GET', `${base}/${issue}`);
+    const prefix = (data.body || '').split(CONFIG_MARK)[0].trimEnd();
+    const body = (prefix || 'Encrypted data. Do not edit.') + '\n\n' + CONFIG_MARK + cipher;
+    await api('PATCH', `${base}/${issue}`, { body });
+    issueBody = body;
+    issueEtag = null;
+    names = next;
+    updateHeader();
+    for (const view of views.values()) view.sig = '';
+    render();
+  }
+
+  async function sync() {
+    let changed = false;
+    if (needFull) {
+      await fetchFull();
+      needFull = false;
+      changed = true;
+    } else {
+      changed = await fetchSince();
+    }
+    await fetchIssue();
+    if (commentCount >= 0 && commentCount !== comments.size) {
+      await fetchFull();
+      changed = true;
+    }
+    if (changed || firstLoad) await rebuild();
   }
 
   async function poll() {
     clearTimeout(pollTimer);
-    if (busy) return;
-    busy = true;
+    if (syncing) return;
+    syncing = true;
     try {
-      const comments = await fetchComments();
-      if (comments) await ingest(comments);
-      sweep();
+      await sync();
       failures = 0;
       setStatus('已连接', 'ok');
+      sweep();
       render();
       markRead();
     } catch (error) {
@@ -158,7 +249,7 @@ async function start(role, issue, token, encodedKey) {
         form.hidden = true;
         return;
       }
-      if (error.status === 404 || error.status === 403 && !/rate limit/i.test(error.message)) {
+      if (error.status === 404 || (error.status === 403 && !/rate limit/i.test(error.message))) {
         setStatus('无法打开', 'error');
         showEmpty('找不到聊天，或令牌没有权限', '请让管理者检查令牌权限（Issues 读写），或重新生成链接。');
         form.hidden = true;
@@ -166,7 +257,7 @@ async function start(role, issue, token, encodedKey) {
       }
       setStatus(failures > 2 ? '连接中断，重试中' : '正在连接', 'warn');
     } finally {
-      busy = false;
+      syncing = false;
     }
     schedule();
   }
@@ -177,32 +268,304 @@ async function start(role, issue, token, encodedKey) {
     pollTimer = setTimeout(poll, failures ? Math.min(delay * 2 ** failures, 60000) : delay);
   }
 
-  // Drop anything that expired since the last fetch.
-  function sweep() {
-    for (const message of messages.values()) if (message.expiresAt <= now()) remove(message.id, true);
+  function deleteComment(id) {
+    comments.delete(id);
+    if (commentCount > 0) commentCount--;
+    issueEtag = null;
+    if (deleting.has(id)) return Promise.resolve();
+    deleting.add(id);
+    return api('DELETE', `${base}/comments/${id}`)
+      .catch(error => { if (error.status !== 404) throw error; })
+      .finally(() => deleting.delete(id));
   }
 
-  // ---------- read receipts ----------
+  // ---------- messages ----------
 
-  function markRead() {
-    if (!focused() || !veil.hidden) return;
-    for (const message of messages.values()) {
-      if (message.from === role || message.read || message.broken || marking.has(message.id)) continue;
-      marking.add(message.id);
-      const startedAt = Date.now();
-      api('PATCH', `${base}/comments/${message.id}`, { body: formatBody({ f: message.from, r: 1 }, message.cipher) })
-        .then(({ data }) => {
-          learnClock(data.updated_at, startedAt);
-          message.read = true;
-          message.readAt = Date.parse(data.updated_at);
-          message.expiresAt = expiresAt(data, { r: 1 });
-          etag = null;
-          render();
-        })
-        .catch(() => {})
-        .finally(() => marking.delete(message.id));
+  // Group comments into messages: a long message (image) is split over several comments sharing meta.g.
+  async function rebuild() {
+    const groups = new Map();
+    const pendingGroups = new Set([...pending.values()].map(p => p.g));
+    for (const c of comments.values()) {
+      if (!c.meta) continue;
+      const groupKey = c.meta.g ? 'g' + c.meta.g : 'c' + c.id;
+      if (c.meta.g && pendingGroups.has(c.meta.g)) continue;
+      if (!groups.has(groupKey)) groups.set(groupKey, []);
+      groups.get(groupKey).push(c);
+    }
+
+    const seen = new Set();
+    for (const [groupKey, parts] of groups) {
+      parts.sort((x, y) => (x.meta.i || 0) - (y.meta.i || 0));
+      const head = parts.find(p => !p.meta.i) || parts[0];
+      const total = head.meta.n || 1;
+      const complete = parts.length === total && parts.every((p, index) => (p.meta.i || 0) === index);
+      const expires = expiresAt(head.raw, head.meta);
+      if (expires <= now()) {
+        parts.forEach(p => deleteComment(p.id).catch(() => {}));
+        continue;
+      }
+      seen.add(groupKey);
+      const message = messages.get(groupKey) || { key: groupKey };
+      Object.assign(message, {
+        ids: parts.map(p => p.id),
+        from: head.meta.f,
+        sentAt: head.created,
+        readAt: head.meta.r > 1 ? head.meta.r : head.meta.r === 1 ? head.updated : null,
+        expiresAt: expires,
+        complete,
+        stale: !complete && now() - head.created > 10 * MINUTE,
+      });
+      if (complete && !message.payload && !message.broken) {
+        const cipher = parts.map(p => p.cipher).join('');
+        const cacheKey = groupKey + ':' + cipher.length;
+        if (!payloadCache.has(cacheKey)) payloadCache.set(cacheKey, await openPayload(head.meta, cipher));
+        const opened = payloadCache.get(cacheKey);
+        message.payload = opened;
+        message.broken = !opened;
+      }
+      message.reactions = head.meta.x ? await openReactions(head.meta.x) : {};
+      messages.set(groupKey, message);
+
+      if (!firstLoad && message.from === other && !notified.has(groupKey) && complete) notifyNew();
+      notified.add(groupKey);
+    }
+    for (const groupKey of [...messages.keys()]) if (!seen.has(groupKey)) messages.delete(groupKey);
+    firstLoad = false;
+  }
+
+  async function openPayload(meta, cipher) {
+    try {
+      if (meta.k !== 'j') return { text: await decrypt(key, meta.f, cipher) };
+      const { header, data } = unpackPayload(await decryptBytes(key, 'pc1|' + meta.f, cipher));
+      const payload = { text: typeof header.text === 'string' ? header.text : '', reply: header.reply || null };
+      if (header.img && data.length) payload.img = { blob: new Blob([data], { type: header.img.type || 'image/jpeg' }), w: header.img.w, h: header.img.h };
+      return payload;
+    } catch {
+      return null;
     }
   }
+
+  async function openReactions(cipher) {
+    if (!reactionCache.has(cipher)) reactionCache.set(cipher, await decryptJson(key, 'pc1x', cipher).catch(() => ({})));
+    return reactionCache.get(cipher);
+  }
+
+  function sweep() {
+    for (const message of messages.values()) {
+      if (message.expiresAt <= now()) {
+        message.ids.forEach(id => deleteComment(id).catch(() => {}));
+        messages.delete(message.key);
+      }
+    }
+  }
+
+  function bodyFor(comment, meta) {
+    return formatBody(meta, comment.cipher);
+  }
+
+  // Read receipts: the reader stamps meta.r (ms) on every part of the other person's message.
+  function markRead() {
+    if (!focused() || !veil.hidden) return;
+    const stamp = Math.round(now());
+    for (const message of messages.values()) {
+      if (message.from !== other || message.readAt || !message.complete || message.marking) continue;
+      message.marking = true;
+      Promise.all(message.ids.map(async id => {
+        const comment = comments.get(id);
+        if (!comment) return;
+        const meta = { ...comment.meta, r: stamp };
+        const { data } = await api('PATCH', `${base}/comments/${id}`, { body: bodyFor(comment, meta) });
+        store(data);
+      })).then(() => {
+        message.readAt = stamp;
+        message.expiresAt = stamp + READ_TTL;
+        render();
+      }).catch(() => {}).finally(() => { message.marking = false; });
+    }
+  }
+
+  async function react(message, emoji) {
+    const headId = message.ids[0];
+    if (busyIds.has(headId)) return;
+    busyIds.add(headId);
+    try {
+      const { data: fresh } = await api('GET', `${base}/comments/${headId}`);
+      const parsed = parseBody(fresh.body);
+      if (!parsed) return;
+      const current = parsed.meta.x ? await openReactions(parsed.meta.x) : {};
+      const next = { ...current };
+      if (next[role] === emoji) delete next[role];
+      else next[role] = emoji;
+      const meta = { ...parsed.meta };
+      if (meta.r === 1) meta.r = Date.parse(fresh.updated_at); // keep the legacy read time before editing
+      if (Object.keys(next).length) meta.x = await encryptJson(key, 'pc1x', next);
+      else delete meta.x;
+      const { data } = await api('PATCH', `${base}/comments/${headId}`, { body: formatBody(meta, parsed.cipher) });
+      store(data);
+      message.reactions = next;
+      render();
+    } catch {
+      showError('回应失败，请稍后再试');
+    } finally {
+      busyIds.delete(headId);
+    }
+  }
+
+  async function recall(message) {
+    messages.delete(message.key);
+    render();
+    try {
+      await Promise.all(message.ids.map(deleteComment));
+    } catch {
+      showError('撤回失败，请稍后再试');
+      needFull = true;
+      poll();
+    }
+  }
+
+  // ---------- sending ----------
+
+  function snippetOf(message) {
+    if (!message.payload) return '';
+    const text = message.payload.text.replace(/\s+/g, ' ').trim();
+    return (message.payload.img ? '[图片] ' : '') + (text.length > 60 ? text.slice(0, 60) + '…' : text);
+  }
+
+  function queue(payload) {
+    const p = {
+      key: 'p' + ++pendingCounter,
+      g: Array.from(crypto.getRandomValues(new Uint8Array(6)), b => b.toString(16).padStart(2, '0')).join(''),
+      from: role,
+      payload,
+      sentAt: now(),
+      state: 'sending',
+      tries: 0,
+      posted: [],
+      pending: true,
+    };
+    pending.set(p.key, p);
+    render(true);
+    scrollToBottom();
+    deliver(p);
+  }
+
+  async function deliver(p) {
+    p.state = 'sending';
+    render();
+    try {
+      if (!p.chunks) {
+        const header = { text: p.payload.text };
+        if (p.payload.reply) header.reply = p.payload.reply;
+        let data;
+        if (p.payload.img) {
+          header.img = { type: p.payload.img.blob.type, w: p.payload.img.w, h: p.payload.img.h };
+          data = new Uint8Array(await p.payload.img.blob.arrayBuffer());
+        }
+        const cipher = await encryptBytes(key, 'pc1|' + role, packPayload(header, data));
+        p.chunks = [];
+        for (let at = 0; at < cipher.length; at += CHUNK_CHARS) p.chunks.push(cipher.slice(at, at + CHUNK_CHARS));
+      }
+      const total = p.chunks.length;
+      for (let index = p.posted.length; index < total; index++) {
+        const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j' };
+        const startedAt = Date.now();
+        const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) });
+        learnClock(data.created_at, startedAt);
+        p.posted.push(data);
+      }
+      // Done: hand the view over to the real message so it doesn't re-animate.
+      pending.delete(p.key);
+      for (const raw of p.posted) store(raw);
+      commentCount = comments.size;
+      issueEtag = null;
+      const realKey = total > 1 ? 'g' + p.g : 'c' + p.posted[0].id;
+      const view = views.get(p.key);
+      if (view) { views.delete(p.key); views.set(realKey, view); view.sig = ''; }
+      messages.set(realKey, { key: realKey, payload: p.payload });
+      notified.add(realKey);
+      await rebuild();
+      render();
+    } catch (error) {
+      p.tries++;
+      if (p.tries < 3 && error.status !== 401 && error.status !== 422) {
+        p.retryTimer = setTimeout(() => deliver(p), [2000, 5000, 10000][p.tries - 1]);
+      } else {
+        p.state = 'failed';
+        render();
+      }
+    }
+  }
+
+  function discard(p) {
+    clearTimeout(p.retryTimer);
+    pending.delete(p.key);
+    p.posted.forEach(raw => deleteComment(raw.id).catch(() => {}));
+    render();
+  }
+
+  function sendText() {
+    const text = draft.value.trim();
+    if (!text) return;
+    showError('');
+    queue({ text, reply: takeReply() });
+    draft.value = '';
+    resize();
+    closeEmoji();
+  }
+
+  async function sendImage(file) {
+    if (!file || !file.type.startsWith('image/')) return;
+    showError('');
+    try {
+      const img = await compress(file);
+      queue({ text: '', img, reply: takeReply() });
+    } catch {
+      showError('这张图片无法处理，换一张试试');
+    }
+  }
+
+  // Shrink until it fits the budget: GitHub comments are small, and every byte is downloaded by both sides.
+  async function compress(file) {
+    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+    const attempts = [[1600, .82], [1600, .7], [1280, .7], [1280, .58], [1024, .55], [800, .5], [640, .45]];
+    let blob, w, h;
+    for (const [max, quality] of attempts) {
+      const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
+      w = Math.round(bitmap.width * scale);
+      h = Math.round(bitmap.height * scale);
+      const canvas = document.createElement('canvas');
+      canvas.width = w;
+      canvas.height = h;
+      const context = canvas.getContext('2d');
+      context.fillStyle = '#fff';
+      context.fillRect(0, 0, w, h);
+      context.drawImage(bitmap, 0, 0, w, h);
+      blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
+      if (blob && blob.size <= IMAGE_BUDGET) break;
+    }
+    bitmap.close?.();
+    if (!blob) throw new Error('encode failed');
+    return { blob, w, h };
+  }
+
+  // ---------- reply ----------
+
+  function setReply(message) {
+    if (!message.payload) return;
+    replyTo = { k: message.key, f: message.from, s: snippetOf(message) };
+    $('#reply-text').textContent = `回复 ${nameOf(message.from)}：${replyTo.s}`;
+    $('#reply-bar').hidden = false;
+    draft.focus({ preventScroll: true });
+  }
+
+  function takeReply() {
+    const reply = replyTo;
+    replyTo = null;
+    $('#reply-bar').hidden = true;
+    return reply;
+  }
+
+  $('#reply-cancel').addEventListener('click', takeReply);
 
   // ---------- rendering ----------
 
@@ -224,122 +587,533 @@ async function start(role, issue, token, encodedKey) {
     return Math.ceil(left / HOUR) + ' 小时后消失';
   }
 
+  const isEmojiOnly = text => text.length <= 12 && /^(\p{Extended_Pictographic}|\p{Emoji_Component}|‍|️|\s)+$/u.test(text) && !/^[\d\s#*]+$/.test(text);
+
+  function ring(message) {
+    const span = message.readAt ? READ_TTL : UNREAD_TTL;
+    const fraction = Math.max(0, Math.min(1, (message.expiresAt - now()) / span));
+    const circumference = 2 * Math.PI * 5;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '0 0 14 14');
+    svg.classList.add('ring');
+    if (message.expiresAt - now() < 30 * MINUTE) svg.classList.add('soon');
+    svg.innerHTML = `<circle class="track" cx="7" cy="7" r="5"/><circle class="left" cx="7" cy="7" r="5" stroke-dasharray="${(fraction * circumference).toFixed(2)} ${circumference.toFixed(2)}"/>`;
+    return svg;
+  }
+
+  function signature(m) {
+    return JSON.stringify([
+      m.pending ? m.state : 'ok', m.complete, m.stale, m.broken, Boolean(m.payload), m.readAt ? 1 : 0,
+      m.reactions, m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
+      armed === m.key, names,
+    ]);
+  }
+
+  function ensureView(m) {
+    let view = views.get(m.key);
+    if (!view) {
+      const li = document.createElement('li');
+      li.className = 'msg';
+      view = { li, sig: '' };
+      views.set(m.key, view);
+      attachGestures(li, () => view.message);
+    }
+    view.message = m;
+    view.li.dataset.mine = m.from === role;
+    view.li.dataset.key = m.key;
+    return view;
+  }
+
+  function updateView(view, m) {
+    const sig = signature(m);
+    if (sig === view.sig) return;
+    view.sig = sig;
+    const mine = m.from === role;
+    const wrap = document.createElement('div');
+    wrap.className = 'bubble-wrap';
+    const bubble = document.createElement('div');
+    bubble.className = 'bubble';
+    const payload = m.payload;
+
+    if (m.broken || m.stale) {
+      bubble.classList.add('broken');
+      bubble.textContent = m.stale ? '（这条消息没有发送完整）' : '（无法解密这条消息）';
+    } else if (!payload) {
+      bubble.classList.add('loading');
+      bubble.textContent = '图片加载中…';
+    } else {
+      if (payload.reply) {
+        const quote = document.createElement('span');
+        quote.className = 'quote';
+        const who = document.createElement('b');
+        who.textContent = nameOf(payload.reply.f);
+        quote.append(who, payload.reply.s || '');
+        quote.addEventListener('click', event => { event.stopPropagation(); jumpTo(payload.reply.k); });
+        bubble.append(quote);
+      }
+      if (payload.img) {
+        bubble.classList.add('has-image');
+        if (!view.img) {
+          view.url = URL.createObjectURL(payload.img.blob);
+          view.img = new Image();
+          view.img.src = view.url;
+          view.img.alt = '图片';
+          view.img.decoding = 'async';
+          if (payload.img.w && payload.img.h) {
+            view.img.width = payload.img.w;
+            view.img.height = payload.img.h;
+            view.img.style.aspectRatio = `${payload.img.w} / ${payload.img.h}`;
+            view.img.style.height = 'auto';
+          }
+          view.img.addEventListener('click', event => { event.stopPropagation(); openViewer(view.url); });
+        }
+        bubble.append(view.img);
+      }
+      if (payload.text) {
+        const text = document.createElement('div');
+        text.className = 'text';
+        text.textContent = payload.text;
+        if (!payload.img && !payload.reply && isEmojiOnly(payload.text)) bubble.classList.add('emoji-only');
+        bubble.append(text);
+      }
+    }
+    wrap.append(bubble);
+
+    const reactions = m.reactions ? Object.values(m.reactions).filter(Boolean) : [];
+    if (reactions.length) {
+      const badge = document.createElement('span');
+      badge.className = 'reacts';
+      badge.textContent = reactions.join('');
+      badge.title = Object.entries(m.reactions).map(([who, emoji]) => nameOf(who) + ' ' + emoji).join('，');
+      wrap.append(badge);
+    }
+
+    const meta = document.createElement('small');
+    meta.className = 'meta';
+    const add = (text, className) => {
+      const span = document.createElement('span');
+      span.textContent = text;
+      if (className) span.className = className;
+      meta.append(span);
+    };
+    add(timeOf(m.sentAt));
+    if (m.pending) {
+      if (m.state === 'failed') {
+        add('发送失败', 'failed');
+        const retry = document.createElement('button');
+        retry.type = 'button';
+        retry.className = 'link';
+        retry.textContent = '重试';
+        retry.addEventListener('click', () => { m.tries = 0; deliver(m); });
+        const drop = document.createElement('button');
+        drop.type = 'button';
+        drop.className = 'link danger';
+        drop.textContent = '删除';
+        drop.addEventListener('click', () => discard(m));
+        meta.append(retry, drop);
+      } else {
+        add(m.tries ? `发送中…（第 ${m.tries + 1} 次）` : '发送中…');
+      }
+    } else {
+      if (mine) add(m.readAt ? '已读' : '未读', m.readAt ? 'read' : '');
+      meta.append(ring(m));
+      add(remaining(m.expiresAt));
+    }
+    view.li.replaceChildren(wrap, meta);
+  }
+
+  function dayNode(label) {
+    if (!dayNodes.has(label)) {
+      const li = document.createElement('li');
+      li.className = 'day';
+      li.textContent = label;
+      dayNodes.set(label, li);
+    }
+    return dayNodes.get(label);
+  }
+
   function render(force) {
-    const sorted = [...messages.values()].sort((x, y) => x.sentAt - y.sentAt || x.id - y.id);
-    const signature = JSON.stringify(sorted.map(m => [m.id, m.read, remaining(m.expiresAt)])) + armed;
-    const unread = sorted.filter(m => m.from !== role && !m.read).length;
+    const all = [...messages.values(), ...pending.values()].sort((x, y) => x.sentAt - y.sentAt);
+    const unread = all.filter(m => m.from === other && !m.readAt).length;
     document.title = unread && !focused() ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
     updateVeil();
-    if (!force && signature === renderedSignature) return;
-    renderedSignature = signature;
 
     const stick = atBottom();
-    list.replaceChildren();
+    const nodes = [];
     let lastDay = '';
-    for (const message of sorted) {
-      const day = dayOf(message.sentAt);
-      if (day !== lastDay) {
-        lastDay = day;
-        const divider = document.createElement('li');
-        divider.className = 'day';
-        divider.textContent = day;
-        list.append(divider);
-      }
-      const mine = message.from === role;
-      const item = document.createElement('li');
-      item.dataset.mine = mine;
-      const bubble = document.createElement('p');
-      bubble.className = 'bubble' + (message.broken ? ' broken' : '');
-      bubble.textContent = message.broken ? '（无法解密这条消息）' : message.text;
-      const meta = document.createElement('small');
-      const parts = [timeOf(message.sentAt)];
-      if (mine) parts.push(message.read ? '对方已读' : '未读');
-      meta.textContent = parts.join(' · ') + ' · ';
-      const ttl = document.createElement('span');
-      ttl.className = 'ttl';
-      ttl.textContent = remaining(message.expiresAt);
-      meta.append(ttl);
-      if (mine) {
-        const recall = document.createElement('button');
-        recall.type = 'button';
-        recall.className = 'link' + (armed === message.id ? ' danger' : '');
-        recall.textContent = armed === message.id ? '确定撤回？' : '撤回';
-        recall.addEventListener('click', () => {
-          if (armed !== message.id) {
-            armed = message.id;
-            render(true);
-            setTimeout(() => { if (armed === message.id) { armed = null; render(true); } }, 4000);
-            return;
-          }
-          armed = null;
-          etag = null;
-          remove(message.id);
-          render(true);
-        });
-        meta.append(' · ', recall);
-      }
-      item.append(bubble, meta);
-      list.append(item);
+    for (const m of all) {
+      const day = dayOf(m.sentAt);
+      if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
+      const view = ensureView(m);
+      if (force) view.sig = '';
+      updateView(view, m);
+      nodes.push(view.li);
     }
-    empty.hidden = sorted.length > 0;
-    if (!sorted.length) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
-    if (stick) panel.scrollTop = panel.scrollHeight;
+    nodes.forEach((node, index) => { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
+    while (list.children.length > nodes.length) list.lastChild.remove();
+    const keep = new Set(all.map(m => m.key));
+    for (const [viewKey, view] of views) {
+      if (!keep.has(viewKey)) {
+        if (view.url) URL.revokeObjectURL(view.url);
+        views.delete(viewKey);
+      }
+    }
+
+    empty.hidden = all.length > 0;
+    if (!all.length) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
+    if (stick) scrollToBottom();
+    if (list.classList.contains('no-anim')) requestAnimationFrame(() => list.classList.remove('no-anim'));
+  }
+
+  function jumpTo(messageKey) {
+    const view = views.get(messageKey);
+    if (!view) return showError('原消息已经消失了');
+    view.li.scrollIntoView({ block: 'center' });
+    view.li.classList.remove('flash');
+    void view.li.offsetWidth;
+    view.li.classList.add('flash');
   }
 
   function updateVeil() {
-    veil.hidden = focused() || !messages.size;
+    veil.hidden = focused() || !(messages.size + pending.size);
     document.body.classList.toggle('veiled', !veil.hidden);
   }
-
-  // ---------- sending ----------
 
   function showError(text) {
     errorBox.textContent = text;
     errorBox.hidden = !text;
+    if (text) setTimeout(() => { if (errorBox.textContent === text) showError(''); }, 5000);
   }
 
-  async function send() {
-    const text = draft.value.trim();
-    if (!text || sendButton.disabled) return;
-    sendButton.disabled = true;
-    showError('');
-    try {
-      const cipher = await encrypt(key, role, text);
-      const startedAt = Date.now();
-      const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody({ f: role }, cipher) });
-      learnClock(data.created_at, startedAt);
-      decrypted.set(data.id, text);
-      messages.set(data.id, {
-        id: data.id, from: role, text, broken: false, cipher,
-        sentAt: Date.parse(data.created_at), read: false, readAt: null, expiresAt: expiresAt(data, {}),
-      });
-      etag = null;
-      draft.value = '';
-      resize();
-      panel.scrollTop = panel.scrollHeight;
-      render(true);
-      panel.scrollTop = panel.scrollHeight;
-    } catch (error) {
-      showError(error.status === 403 || error.status === 429 ? '发送太频繁，请稍等一下再发' : '发送失败，请检查网络后重试');
-    } finally {
-      sendButton.disabled = false;
-      draft.focus({ preventScroll: true });
-    }
+  // ---------- message menu & gestures ----------
+
+  let menu = null;
+
+  function closeMenu() {
+    menu?.remove();
+    menu = null;
+    more.setAttribute('aria-expanded', 'false');
   }
+
+  function placeMenu(element, anchor, alignRight) {
+    const host = $('#app');
+    host.append(element);
+    const hostBox = host.getBoundingClientRect();
+    const box = anchor.getBoundingClientRect();
+    const width = element.offsetWidth;
+    const height = element.offsetHeight;
+    let left = alignRight ? box.right - hostBox.left - width : box.left - hostBox.left;
+    left = Math.max(8, Math.min(left, hostBox.width - width - 8));
+    let top = box.bottom - hostBox.top + 6;
+    if (top + height > hostBox.height - 8) top = box.top - hostBox.top - height - 6;
+    element.style.left = left + 'px';
+    element.style.top = Math.max(8, top) + 'px';
+  }
+
+  function menuItem(label, action, danger) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'item' + (danger ? ' danger' : '');
+    button.textContent = label;
+    button.addEventListener('click', action);
+    return button;
+  }
+
+  function openMenu(m, anchor) {
+    closeMenu();
+    if (!m || m.pending || !m.payload) return;
+    const mine = m.from === role;
+    menu = document.createElement('div');
+    menu.className = 'popover';
+    menu.setAttribute('role', 'menu');
+    if (!mine) {
+      const row = document.createElement('div');
+      row.className = 'reactions';
+      for (const emoji of REACTIONS) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.textContent = emoji;
+        button.setAttribute('aria-pressed', String(m.reactions?.[role] === emoji));
+        button.addEventListener('click', () => { closeMenu(); react(m, emoji); });
+        row.append(button);
+      }
+      menu.append(row);
+    }
+    menu.append(menuItem('回复', () => { closeMenu(); setReply(m); }));
+    if (m.payload.text) {
+      menu.append(menuItem('复制', () => {
+        closeMenu();
+        navigator.clipboard?.writeText(m.payload.text).catch(() => showError('复制失败'));
+      }));
+    }
+    if (m.payload.img) menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
+    if (mine) {
+      menu.append(menuItem(armed === m.key ? '确定撤回？再点一次' : '撤回', () => {
+        if (armed !== m.key) {
+          armed = m.key;
+          openMenu(m, anchor);
+          return;
+        }
+        armed = null;
+        closeMenu();
+        recall(m);
+      }, true));
+    }
+    placeMenu(menu, anchor, mine);
+  }
+
+  function attachGestures(li, getMessage) {
+    let timer = null;
+    let startX = 0;
+    let startY = 0;
+    let dx = 0;
+    let tracking = false;
+
+    li.addEventListener('contextmenu', event => {
+      event.preventDefault();
+      openMenu(getMessage(), li.querySelector('.bubble') || li);
+    });
+    li.addEventListener('dblclick', event => {
+      const m = getMessage();
+      if (m.from !== other || !m.payload || event.target.closest('img, .quote')) return;
+      window.getSelection()?.removeAllRanges();
+      react(m, '❤️');
+    });
+    li.addEventListener('pointerdown', event => {
+      if (event.pointerType === 'mouse' || event.target.closest('button')) return;
+      startX = event.clientX;
+      startY = event.clientY;
+      dx = 0;
+      tracking = true;
+      timer = setTimeout(() => {
+        tracking = false;
+        openMenu(getMessage(), li.querySelector('.bubble') || li);
+      }, 480);
+    });
+    li.addEventListener('pointermove', event => {
+      if (!tracking) return;
+      const moveX = event.clientX - startX;
+      const moveY = event.clientY - startY;
+      if (Math.abs(moveX) > 8 || Math.abs(moveY) > 8) clearTimeout(timer);
+      if (Math.abs(moveY) > Math.abs(moveX) && Math.abs(moveY) > 10) { tracking = false; reset(); return; }
+      dx = Math.min(0, Math.max(-90, moveX));
+      if (dx < -4) {
+        li.classList.add('swiping');
+        li.style.transform = `translateX(${dx}px)`;
+      }
+    });
+    const end = () => {
+      clearTimeout(timer);
+      if (tracking && dx < -60) setReply(getMessage());
+      tracking = false;
+      reset();
+    };
+    const reset = () => {
+      li.classList.remove('swiping');
+      li.style.transform = '';
+      dx = 0;
+    };
+    li.addEventListener('pointerup', end);
+    li.addEventListener('pointercancel', end);
+    li.addEventListener('pointerleave', end);
+  }
+
+  document.addEventListener('pointerdown', event => {
+    if (menu && !menu.contains(event.target) && event.target !== more && !more.contains(event.target)) {
+      closeMenu();
+      if (armed) { armed = null; render(); }
+    }
+  });
+  document.addEventListener('keydown', event => {
+    if (event.key === 'Escape') { closeMenu(); closeEmoji(); $('#viewer')?.remove(); }
+  });
+  panel.addEventListener('scroll', () => { if (menu && !menu.classList.contains('settings')) closeMenu(); }, { passive: true });
+
+  function openViewer(url) {
+    if (!url) return;
+    const viewer = document.createElement('div');
+    viewer.id = 'viewer';
+    const img = new Image();
+    img.src = url;
+    img.alt = '图片';
+    viewer.append(img);
+    viewer.addEventListener('click', () => viewer.remove());
+    document.body.append(viewer);
+  }
+
+  // ---------- settings menu ----------
+
+  function currentTheme() {
+    return document.documentElement.dataset.theme || '';
+  }
+
+  function setTheme(value) {
+    if (value) document.documentElement.dataset.theme = value;
+    else delete document.documentElement.dataset.theme;
+    try { value ? localStorage.setItem(THEME, value) : localStorage.removeItem(THEME); } catch {}
+    const light = value === 'light' || (!value && matchMedia('(prefers-color-scheme: light)').matches);
+    document.querySelector('meta[name="theme-color"]').content = light ? '#f7faf8' : '#151e1a';
+  }
+
+  function openSettings() {
+    if (menu?.classList.contains('settings')) return closeMenu();
+    closeMenu();
+    menu = document.createElement('div');
+    menu.className = 'popover settings';
+    menu.setAttribute('role', 'menu');
+    more.setAttribute('aria-expanded', 'true');
+
+    const themes = [['', '跟随系统'], ['dark', '深色'], ['light', '浅色']];
+    const theme = currentTheme();
+    const themeIndex = themes.findIndex(([value]) => value === theme);
+    const nextTheme = themes[(themeIndex + 1) % themes.length];
+    menu.append(menuItem(`外观：${themes[themeIndex]?.[1] || '跟随系统'} → ${nextTheme[1]}`, () => { setTheme(nextTheme[0]); closeMenu(); openSettings(); }));
+
+    if ('Notification' in window) {
+      if (Notification.permission === 'granted') {
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = '新消息通知已开启（网页在后台运行时有效）';
+        menu.append(note);
+      } else if (Notification.permission !== 'denied') {
+        menu.append(menuItem('开启新消息通知', async () => {
+          closeMenu();
+          const result = await Notification.requestPermission().catch(() => 'denied');
+          if (result !== 'granted') showError('没有开启通知。可以在浏览器设置里允许本网站通知。');
+        }));
+      } else {
+        const note = document.createElement('p');
+        note.className = 'note';
+        note.textContent = '通知被浏览器拦截了，可在浏览器设置里允许';
+        menu.append(note);
+      }
+    } else {
+      const note = document.createElement('p');
+      note.className = 'note';
+      note.textContent = 'iPhone 需要先「添加到主屏幕」，再从主屏幕打开才能开启通知';
+      menu.append(note);
+    }
+
+    menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
+    menu.append(document.createElement('hr'));
+    menu.append(menuItem('在这台设备上退出', () => {
+      try { localStorage.removeItem(SAVED_LINK); } catch {}
+      location.replace(location.pathname + location.search);
+    }, true));
+    placeMenu(menu, more, true);
+  }
+
+  function openNames() {
+    closeMenu();
+    menu = document.createElement('form');
+    menu.className = 'popover settings';
+    menu.style.width = 'min(20rem, calc(100% - 16px))';
+    const field = (label, value) => {
+      const wrapper = document.createElement('label');
+      wrapper.style.cssText = 'display:grid;gap:.2rem;padding:.3rem .5rem;font-size:.8rem;color:var(--muted)';
+      const input = document.createElement('input');
+      input.maxLength = 30;
+      input.value = value;
+      input.style.cssText = 'font:inherit;font-size:16px;color:var(--text);background:var(--field);border:1px solid var(--field-line);border-radius:.5rem;padding:.4rem .6rem';
+      wrapper.append(label, input);
+      menu.append(wrapper);
+      return input;
+    };
+    const mineInput = field('我的昵称', names[role]);
+    const otherInput = field('对方的昵称', names[other]);
+    const save = document.createElement('button');
+    save.type = 'submit';
+    save.textContent = '保存';
+    save.style.cssText = 'margin:.4rem .5rem .3rem;width:calc(100% - 1rem)';
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = '昵称加密保存，两边都能看到、都能改。';
+    menu.append(save, note);
+    menu.addEventListener('submit', async event => {
+      event.preventDefault();
+      save.disabled = true;
+      const next = { ...names, [role]: mineInput.value.trim(), [other]: otherInput.value.trim() };
+      try {
+        await saveNames(next);
+        closeMenu();
+      } catch {
+        save.disabled = false;
+        note.textContent = '保存失败，请稍后再试';
+      }
+    });
+    placeMenu(menu, more, true);
+    mineInput.focus();
+  }
+
+  more.hidden = false;
+  more.addEventListener('click', openSettings);
+
+  // ---------- notifications ----------
+
+  function notifyNew() {
+    if (!('Notification' in window) || Notification.permission !== 'granted' || focused()) return;
+    const options = { body: `${nameOf(other)} 发来一条新消息`, tag: 'notes-new', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png' };
+    navigator.serviceWorker?.ready
+      .then(registration => registration.showNotification(APP_TITLE, options))
+      .catch(() => { try { new Notification(APP_TITLE, options); } catch {} });
+  }
+
+  // ---------- composer ----------
 
   function resize() {
     draft.style.height = 'auto';
     draft.style.height = draft.scrollHeight + 2 + 'px';
   }
 
-  form.addEventListener('submit', event => { event.preventDefault(); send(); });
+  const emojiPanel = $('#emoji-panel');
+  const emojiToggle = $('#emoji-toggle');
+  for (const emoji of EMOJI) {
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = emoji;
+    button.addEventListener('click', () => insertText(emoji));
+    emojiPanel.append(button);
+  }
+  function insertText(text) {
+    const start = draft.selectionStart ?? draft.value.length;
+    const end = draft.selectionEnd ?? draft.value.length;
+    draft.setRangeText(text, start, end, 'end');
+    resize();
+    if (!matchMedia('(pointer: coarse)').matches) draft.focus({ preventScroll: true });
+  }
+  function closeEmoji() {
+    emojiPanel.hidden = true;
+    emojiToggle.setAttribute('aria-expanded', 'false');
+  }
+  emojiToggle.addEventListener('click', () => {
+    emojiPanel.hidden = !emojiPanel.hidden;
+    emojiToggle.setAttribute('aria-expanded', String(!emojiPanel.hidden));
+    if (!emojiPanel.hidden) draft.blur();
+  });
+
+  const fileInput = $('#file');
+  $('#attach').addEventListener('click', () => fileInput.click());
+  fileInput.addEventListener('change', () => {
+    [...fileInput.files].slice(0, 9).forEach(sendImage);
+    fileInput.value = '';
+  });
+  draft.addEventListener('paste', event => {
+    const files = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
+    if (files.length) {
+      event.preventDefault();
+      files.slice(0, 9).forEach(sendImage);
+    }
+  });
+
+  form.addEventListener('submit', event => { event.preventDefault(); sendText(); });
   draft.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault();
-      send();
+      sendText();
     }
   });
   draft.addEventListener('input', resize);
+  draft.addEventListener('focus', closeEmoji);
 
   // ---------- attention ----------
 
@@ -352,11 +1126,13 @@ async function start(role, issue, token, encodedKey) {
   window.addEventListener('focus', onAttention);
   window.addEventListener('blur', onAttention);
   document.addEventListener('visibilitychange', onAttention);
-  veil.addEventListener('pointerdown', () => { window.focus(); draft.focus({ preventScroll: true }); setTimeout(onAttention, 50); });
+  veil.addEventListener('pointerdown', () => { window.focus(); setTimeout(onAttention, 50); });
   setInterval(() => { sweep(); render(); }, 30000);
 
+  setTheme(currentTheme());
+  updateHeader();
   form.hidden = false;
   setStatus('正在连接', 'warn');
   await poll();
-  panel.scrollTop = panel.scrollHeight;
+  scrollToBottom();
 }
