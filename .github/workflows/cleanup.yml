@@ -1,0 +1,43 @@
+# Deletes expired chat messages even when nobody has the page open.
+# Read messages: 3 hours after being seen. Unread messages: 24 hours after sending.
+# Same rule as expiresAt() in common.js.
+name: 清理过期消息
+
+on:
+  schedule:
+    - cron: '*/15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  issues: write
+
+concurrency:
+  group: cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: 删除过期消息
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ids=$(gh api --paginate "repos/$REPO/issues/comments?per_page=100" --jq '
+            .[]
+            | select(.body | startswith("pc1 "))
+            | (try (.body | split("\n")[0] | ltrimstr("pc1 ") | fromjson) catch {}) as $meta
+            | (if ($meta.r // 0) == 1
+                 then (.updated_at | fromdateiso8601) + 10800
+                 else (.created_at | fromdateiso8601) + 86400 end) as $expires
+            | select($expires <= now)
+            | .id')
+          count=0
+          for id in $ids; do
+            gh api -X DELETE "repos/$REPO/issues/comments/$id" --silent || true
+            count=$((count + 1))
+          done
+          echo "已删除 $count 条过期消息"
