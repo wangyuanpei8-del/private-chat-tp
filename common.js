@@ -24,8 +24,15 @@ export function repoFromLocation(loc = location) {
   return owner && repo ? owner + '/' + repo : '';
 }
 
-// Link fragment: #<a|b>.<issue number>.<GitHub token>.<AES key, base64url>
-export const LINK_PATTERN = /^#([ab])\.(\d+)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_-]{43})$/;
+// Link fragment: #<a|b>.<issue number>.<GitHub token>.<AES key>[.<room name>], key and name base64url.
+// The room name lives only in the link, so it never appears in the public repo.
+export const LINK_PATTERN = /^#([ab])\.(\d+)\.([A-Za-z0-9_]+)\.([A-Za-z0-9_-]{43})(?:\.([A-Za-z0-9_-]{1,200}))?$/;
+export const DEFAULT_TITLE = 'Notes';
+
+export const encodeName = name => toBase64Url(new TextEncoder().encode(name));
+export function decodeName(encoded) {
+  try { return new TextDecoder('utf-8', { fatal: true }).decode(fromBase64Url(encoded)).trim().slice(0, 40); } catch { return ''; }
+}
 
 export function makeApi(token) {
   return async function api(method, path, body, headers = {}) {

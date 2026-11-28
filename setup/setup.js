@@ -1,4 +1,4 @@
-import { repoFromLocation, makeApi, toBase64Url } from '../common.js';
+import { repoFromLocation, makeApi, toBase64Url, encodeName } from '../common.js';
 
 const $ = selector => document.querySelector(selector);
 const notice = $('#notice');
@@ -17,12 +17,12 @@ button.addEventListener('click', async () => {
   if (!/^[A-Za-z0-9_]{20,}$/.test(token)) return say('令牌格式不对，请完整复制 github_pat_ 开头的那一串。', 'error');
   if (!repo) return;
   button.disabled = true;
-  say('正在创建聊天室…');
+  say('正在创建…');
   const api = makeApi(token);
   try {
     const { data: issue } = await api('POST', `/repos/${repo}/issues`, {
-      title: '皮臀之间 · 加密聊天室（请勿手动修改）',
-      body: '这个 issue 用来存放加密后的聊天消息，内容只有持有链接的两个人能解密。消息到期后会自动删除。',
+      title: 'notes',
+      body: 'Encrypted data. Do not edit.',
     });
     // Locked: only people with write access (i.e. this token) can comment. Closed: keeps the issue list tidy.
     await api('PUT', `/repos/${repo}/issues/${issue.number}/lock`, { lock_reason: 'off-topic' }).catch(() => {});
@@ -32,7 +32,9 @@ button.addEventListener('click', async () => {
     const base = new URL('../', location.href);
     base.hash = '';
     base.search = location.search;
-    const link = role => `${base.href}#${role}.${issue.number}.${token}.${key}`;
+    const name = $('#name').value.trim();
+    const suffix = name ? '.' + encodeName(name) : '';
+    const link = role => `${base.href}#${role}.${issue.number}.${token}.${key}${suffix}`;
     $('#link-a').value = link('a');
     $('#link-b').value = link('b');
     $('#open').href = link('a');
