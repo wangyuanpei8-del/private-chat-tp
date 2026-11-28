@@ -30,6 +30,17 @@
 
 > 第一次打开 `/setup/` 的人会认领这个聊天室，所以部署完请尽快完成这一步。设置好之后，别人再打开 `/setup/` 也改不了。
 
+### 3. 让中国大陆不翻墙也能打开（绑定自己的域名）
+
+Cloudflare 免费给的 `*.workers.dev` 地址在中国大陆基本被屏蔽，对方如果在大陆，需要给 Worker 绑一个自己的域名。绑了自定义域名的 Cloudflare 站点在大陆一般能直接打开，只是高峰时偶尔会慢一些，Cloudflare 不保证大陆可用。
+
+1. **买域名**：在 Cloudflare Dashboard → **Domain Registration → Register Domains** 买一个（`.com` 一年大约 10 美元，按成本价收费）。在别处买的也行，把域名的 NS 改成 Cloudflare 提供的两个地址即可。不要选 `.cn` 等需要实名备案的后缀。
+2. **绑定到 Worker**：打开 Worker `private-chat-tp` → **Settings → Domains & Routes → Add → Custom Domain**，填一个子域名，例如 `chat.你的域名.com`，确认。证书和 DNS 记录会自动配好，几分钟内生效。
+3. **改链接**：把两条链接里的 `xxx.workers.dev` 换成新域名，`#` 后面的部分原样保留。也可以直接打开 `https://chat.你的域名.com/setup/`，粘贴主入口链接点「更换」，生成两条新域名的链接（会清空现有消息）。
+4. **测试**：让对方在大陆用手机流量和 Wi-Fi 各打开一次。打不开的话，先检查链接是否完整，再试试换一个子域名。
+
+绑好之后 `workers.dev` 地址可以保留给自己用，也可以在 `wrangler.jsonc` 里把 `"workers_dev"` 改成 `false` 关掉。
+
 ### 更换链接
 
 链接泄露了或想重新开始：打开 `/setup/`，粘贴现在的**主入口链接**，点「更换」。旧的两条链接立即失效，现有消息全部清空。来宾链接不能用来更换。
