@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt,
-} from './common.js?v=8';
+} from './common.js?v=9';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -27,6 +27,7 @@ const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const EMOJI = '😀 😂 🤣 😊 😍 🥰 😘 😋 😎 🤔 😴 😭 😅 😡 🥺 😳 🙄 😏 🤗 🤭 😱 🥲 🤤 😇 👍 👎 👏 🙏 💪 🤝 👌 ✌️ 🫶 👀 ❤️ 💔 🔥 ✨ 🎉 🌹 ☕ 🍜 🍺 🍰 🐶 🐱 🐷 🌙 ☀️ 🌧️ 💤 ✅ ❌ ❓ ‼️ 💯 🤦 🤷 🙈 👋'.split(' ');
 const SAVED_LINK = 'notes-link';
 const THEME = 'notes-theme';
+const NOTIFY = 'notes-notify';
 
 function setStatus(text, state) {
   status.textContent = text;
@@ -126,7 +127,6 @@ async function start(role, issue, token, encodedKey) {
     const tagline = $('#tagline');
     tagline.textContent = `和 ${nameOf(other)} 的对话 · 端到端加密`;
     tagline.hidden = false;
-    draft.placeholder = `发给 ${nameOf(other)}…`;
   }
 
   // ---------- GitHub sync ----------
@@ -943,17 +943,22 @@ async function start(role, issue, token, encodedKey) {
 
   // ---------- settings menu ----------
 
+  // Two themes only; the choice is remembered on this device. Default: dark.
   function currentTheme() {
-    return document.documentElement.dataset.theme || '';
+    return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark';
   }
 
   function setTheme(value) {
-    if (value) document.documentElement.dataset.theme = value;
-    else delete document.documentElement.dataset.theme;
-    try { value ? localStorage.setItem(THEME, value) : localStorage.removeItem(THEME); } catch {}
-    const light = value === 'light' || (!value && matchMedia('(prefers-color-scheme: light)').matches);
-    document.querySelector('meta[name="theme-color"]').content = light ? '#f7faf8' : '#151e1a';
+    document.documentElement.dataset.theme = value;
+    try { localStorage.setItem(THEME, value); } catch {}
+    document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#f7faf8' : '#151e1a';
   }
+
+  // Notifications: the browser permission can't be revoked from a page, so we keep our own on/off switch.
+  const notifyEnabled = () => {
+    try { return localStorage.getItem(NOTIFY) === 'on'; } catch { return false; }
+  };
+  const setNotify = on => { try { localStorage.setItem(NOTIFY, on ? 'on' : 'off'); } catch {} };
 
   function openSettings() {
     if (menu?.classList.contains('settings')) return closeMenu();
@@ -963,23 +968,27 @@ async function start(role, issue, token, encodedKey) {
     menu.setAttribute('role', 'menu');
     more.setAttribute('aria-expanded', 'true');
 
-    const themes = [['', '跟随系统'], ['dark', '深色'], ['light', '浅色']];
-    const theme = currentTheme();
-    const themeIndex = themes.findIndex(([value]) => value === theme);
-    const nextTheme = themes[(themeIndex + 1) % themes.length];
-    menu.append(menuItem(`外观：${themes[themeIndex]?.[1] || '跟随系统'} → ${nextTheme[1]}`, () => { setTheme(nextTheme[0]); closeMenu(); openSettings(); }));
+    const light = currentTheme() === 'light';
+    menu.append(menuItem(light ? '切换到深色' : '切换到浅色', () => { setTheme(light ? 'dark' : 'light'); closeMenu(); openSettings(); }));
 
     if ('Notification' in window) {
-      if (Notification.permission === 'granted') {
+      if (Notification.permission === 'granted' && notifyEnabled()) {
+        menu.append(menuItem('关闭新消息通知', () => { setNotify(false); closeMenu(); openSettings(); }));
         const note = document.createElement('p');
         note.className = 'note';
-        note.textContent = '新消息通知已开启（网页在后台运行时有效）';
+        note.textContent = '通知已开启（网页在后台运行时有效）';
         menu.append(note);
       } else if (Notification.permission !== 'denied') {
         menu.append(menuItem('开启新消息通知', async () => {
-          closeMenu();
-          const result = await Notification.requestPermission().catch(() => 'denied');
-          if (result !== 'granted') showError('没有开启通知。可以在浏览器设置里允许本网站通知。');
+          const result = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission().catch(() => 'denied');
+          if (result === 'granted') {
+            setNotify(true);
+            closeMenu();
+            openSettings();
+          } else {
+            closeMenu();
+            showError('没有开启通知。可以在浏览器设置里允许本网站通知。');
+          }
         }));
       } else {
         const note = document.createElement('p');
@@ -1051,7 +1060,7 @@ async function start(role, issue, token, encodedKey) {
   // ---------- notifications ----------
 
   function notifyNew() {
-    if (!('Notification' in window) || Notification.permission !== 'granted' || focused()) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted' || !notifyEnabled() || focused()) return;
     const options = { body: `${nameOf(other)} 发来一条新消息`, tag: 'notes-new', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png' };
     navigator.serviceWorker?.ready
       .then(registration => registration.showNotification(APP_TITLE, options))
