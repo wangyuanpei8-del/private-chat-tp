@@ -142,6 +142,8 @@ header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .meta { display: inline-flex; align-items: center; gap: .35rem; font-size: .72rem; color: var(--muted); }
 .meta .read { color: var(--ok); }
 .meta .failed { color: var(--danger); }
+.spinner { width: .75rem; height: .75rem; border-radius: 50%; border: 2px solid color-mix(in srgb, var(--muted) 35%, transparent); border-top-color: var(--muted); animation: spin .8s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
 .ring { width: .8rem; height: .8rem; transform: rotate(-90deg); }
 .ring circle { fill: none; stroke-width: 2.4; }
 .ring .track { stroke: color-mix(in srgb, var(--muted) 30%, transparent); }

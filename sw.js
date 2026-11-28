@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen, shows
 // notifications, and opens offline from cache. GitHub API calls are never cached.
-const CACHE = 'notes-v11';
-const SHELL = ['./', 'chat.css?v=11', 'chat.js?v=11', 'common.js?v=11', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v12';
+const SHELL = ['./', 'chat.css?v=12', 'chat.js?v=12', 'common.js?v=12', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -15,21 +15,25 @@ self.addEventListener('activate', event => {
   );
 });
 
-// Network first, so updates show up right away; cache only as an offline fallback.
+// Stale-while-revalidate: answer from cache at once (instant open, also offline) and
+// refresh the cache in the background. Asset URLs are versioned (?v=N), so a new page
+// always comes with matching scripts on the next open.
 self.addEventListener('fetch', event => {
   const url = new URL(event.request.url);
   if (event.request.method !== 'GET' || url.origin !== location.origin) return;
-  event.respondWith(
-    fetch(event.request)
-      .then(response => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then(cache => cache.put(event.request, copy));
-        }
-        return response;
-      })
-      .catch(() => caches.match(event.request)),
-  );
+  const key = event.request.mode === 'navigate' ? new Request(url.origin + url.pathname) : event.request;
+  event.respondWith(caches.open(CACHE).then(async cache => {
+    const cached = await cache.match(key);
+    const fresh = fetch(event.request).then(response => {
+      if (response.ok) cache.put(key, response.clone());
+      return response;
+    });
+    if (cached) {
+      event.waitUntil(fresh.catch(() => {}));
+      return cached;
+    }
+    return fresh;
+  }));
 });
 
 self.addEventListener('notificationclick', event => {

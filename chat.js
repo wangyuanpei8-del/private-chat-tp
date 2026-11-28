@@ -1,8 +1,8 @@
 import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
-  packPayload, unpackPayload, formatBody, parseBody, expiresAt,
-} from './common.js?v=11';
+  packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
+} from './common.js?v=12';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -19,6 +19,7 @@ const veil = $('#veil');
 const more = $('#more');
 
 const MINUTE = 60 * 1000;
+const POLL_ACTIVE = 1000; // someone wrote in the last minute
 const POLL_FOCUSED = 2000;
 const POLL_VISIBLE = 4000;
 const POLL_HIDDEN = 30000;
@@ -111,6 +112,9 @@ async function start(role, issue, token, encodedKey) {
   let replyTo = null;
   let armed = null;
   let pendingCounter = 0;
+  let lastActivity = 0;
+  let saveTimer;
+  const cacheKey = `room:${repo}:${issue}`;
 
   const now = () => Date.now() + clockOffset;
   // "Looking at the page": visible, and not blurred since the last interaction.
@@ -277,12 +281,14 @@ async function start(role, issue, token, encodedKey) {
 
   function schedule() {
     clearTimeout(pollTimer);
-    const delay = focused() ? POLL_FOCUSED : document.visibilityState === 'visible' ? POLL_VISIBLE : POLL_HIDDEN;
+    const active = focused() && now() - lastActivity < MINUTE;
+    const delay = active ? POLL_ACTIVE : focused() ? POLL_FOCUSED : document.visibilityState === 'visible' ? POLL_VISIBLE : POLL_HIDDEN;
     pollTimer = setTimeout(poll, failures ? Math.min(delay * 2 ** failures, 60000) : delay);
   }
 
   function deleteComment(id) {
     comments.delete(id);
+    saveCache();
     if (commentCount > 0) commentCount--;
     issueEtag = null;
     if (deleting.has(id)) return Promise.resolve();
@@ -293,6 +299,28 @@ async function start(role, issue, token, encodedKey) {
   }
 
   // ---------- messages ----------
+
+  // Encrypted comments are kept on this device so the chat opens instantly; still ciphertext, still expiring.
+  function saveCache() {
+    clearTimeout(saveTimer);
+    saveTimer = setTimeout(() => {
+      const list = [...comments.values()].filter(c => c.meta).map(({ raw }) => ({
+        id: raw.id, body: raw.body, created_at: raw.created_at, updated_at: raw.updated_at,
+      }));
+      cacheSet(cacheKey, { v: 1, comments: list, issueBody }).catch(() => {});
+    }, 400);
+  }
+
+  async function loadCache() {
+    const cached = await cacheGet(cacheKey).catch(() => null);
+    if (!cached || cached.v !== 1 || !Array.isArray(cached.comments)) return false;
+    for (const raw of cached.comments) store(raw);
+    issueBody = cached.issueBody || '';
+    await loadConfig();
+    needFull = false;
+    await rebuild();
+    return true;
+  }
 
   // Group comments into messages: a long message (image) is split over several comments sharing meta.g.
   async function rebuild() {
@@ -343,7 +371,9 @@ async function start(role, issue, token, encodedKey) {
       notified.add(groupKey);
     }
     for (const groupKey of [...messages.keys()]) if (!seen.has(groupKey)) messages.delete(groupKey);
+    for (const message of messages.values()) lastActivity = Math.max(lastActivity, message.sentAt || 0, message.readAt || 0);
     firstLoad = false;
+    saveCache();
   }
 
   async function openPayload(meta, cipher) {
@@ -459,6 +489,8 @@ async function start(role, issue, token, encodedKey) {
       pending: true,
     };
     pending.set(p.key, p);
+    lastActivity = now();
+    p.slowTimer = setTimeout(() => { p.slow = true; render(); }, 2000);
     render(true);
     scrollToBottom();
     deliver(p);
@@ -489,6 +521,7 @@ async function start(role, issue, token, encodedKey) {
         p.posted.push(data);
       }
       // Done: hand the view over to the real message so it doesn't re-animate.
+      clearTimeout(p.slowTimer);
       pending.delete(p.key);
       for (const raw of p.posted) store(raw);
       commentCount = comments.size;
@@ -513,6 +546,7 @@ async function start(role, issue, token, encodedKey) {
 
   function discard(p) {
     clearTimeout(p.retryTimer);
+    clearTimeout(p.slowTimer);
     pending.delete(p.key);
     p.posted.forEach(raw => deleteComment(raw.id).catch(() => {}));
     render();
@@ -618,7 +652,7 @@ async function start(role, issue, token, encodedKey) {
 
   const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), m.reactions, names]);
   const metaSignature = m => JSON.stringify([
-    m.pending ? m.state + m.tries : 'ok', m.readAt ? 1 : 0,
+    m.pending ? m.state + m.tries + (m.slow ? 's' : '') : 'ok', m.readAt ? 1 : 0,
     m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
   ]);
 
@@ -741,7 +775,12 @@ async function start(role, issue, token, encodedKey) {
         drop.addEventListener('click', () => discard(m));
         meta.append(retry, drop);
       } else {
-        add(m.tries ? `发送中…（第 ${m.tries + 1} 次）` : '发送中…');
+        if (m.slow || m.tries) {
+          const spinner = document.createElement('span');
+          spinner.className = 'spinner';
+          spinner.title = m.tries ? `发送中（第 ${m.tries + 1} 次）` : '发送中';
+          meta.append(spinner);
+        }
       }
     } else {
       if (mine) add(m.readAt ? '已读' : '未读', m.readAt ? 'read' : '');
@@ -1045,6 +1084,7 @@ async function start(role, issue, token, encodedKey) {
     menu.append(document.createElement('hr'));
     menu.append(menuItem('在这台设备上退出', () => {
       try { localStorage.removeItem(SAVED_LINK); } catch {}
+      cacheDelete(cacheKey).catch(() => {});
       location.replace(location.pathname + location.search);
     }, true));
     placeMenu(menu, more, true);
@@ -1183,6 +1223,10 @@ async function start(role, issue, token, encodedKey) {
   updateHeader();
   form.hidden = false;
   setStatus('正在连接', 'warn');
+  if (await loadCache()) {
+    render();
+    scrollToBottom();
+  }
   await poll();
   scrollToBottom();
 }
