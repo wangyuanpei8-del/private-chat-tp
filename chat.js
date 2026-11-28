@@ -1,5 +1,5 @@
 import {
-  LINK_PATTERN, HOUR, repoFromLocation, makeApi, importKey, encrypt, decrypt, formatBody, parseBody, expiresAt,
+  LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, repoFromLocation, makeApi, importKey, encrypt, decrypt, formatBody, parseBody, expiresAt,
 } from './common.js';
 
 const $ = selector => document.querySelector(selector);
@@ -13,10 +13,10 @@ const list = $('#messages');
 const empty = $('#empty');
 const emptyTitle = $('#empty-title');
 const emptyDetail = $('#empty-detail');
-const setupHint = $('#setup-hint');
 const veil = $('#veil');
 
-const APP_TITLE = '皮臀之间';
+const link = LINK_PATTERN.exec(location.hash);
+const APP_TITLE = (link?.[5] && decodeName(link[5])) || DEFAULT_TITLE;
 const MINUTE = 60 * 1000;
 const POLL_FOCUSED = 3000;
 const POLL_VISIBLE = 10000;
@@ -34,7 +34,6 @@ function showEmpty(title, detail = '') {
 }
 
 window.addEventListener('hashchange', () => location.reload());
-const link = LINK_PATTERN.exec(location.hash);
 const repo = repoFromLocation();
 
 if (!window.isSecureContext || !crypto.subtle) {
@@ -45,12 +44,12 @@ if (!window.isSecureContext || !crypto.subtle) {
   showEmpty('网页地址不对', '请通过 GitHub Pages 的地址打开（https://用户名.github.io/仓库名/）。');
 } else if (!link) {
   setStatus('等待专用链接', 'idle');
-  setupHint.hidden = false;
-  showEmpty('这是一个私人聊天室', location.hash
-    ? '链接好像不完整。请重新复制分配给你的链接，# 后面的所有字符都要带上。'
-    : '请打开分配给你的完整链接（包括 # 后面的部分）。');
+  showEmpty(location.hash ? '链接不完整' : DEFAULT_TITLE, location.hash ? '请重新复制完整的链接，# 后面的所有字符都要带上。' : '');
 } else {
-  start(...link.slice(1)).catch(() => {
+  document.title = APP_TITLE;
+  $('#name').textContent = APP_TITLE;
+  $('#tagline').hidden = false;
+  start(...link.slice(1, 5)).catch(() => {
     setStatus('无法打开', 'error');
     showEmpty('链接里的密钥无法使用', '请检查专用链接是否完整复制。');
   });
@@ -161,7 +160,7 @@ async function start(role, issue, token, encodedKey) {
       }
       if (error.status === 404 || error.status === 403 && !/rate limit/i.test(error.message)) {
         setStatus('无法打开', 'error');
-        showEmpty('找不到聊天室，或令牌没有权限', '请让管理者检查令牌权限（Issues 读写），或重新生成链接。');
+        showEmpty('找不到聊天，或令牌没有权限', '请让管理者检查令牌权限（Issues 读写），或重新生成链接。');
         form.hidden = true;
         return;
       }
