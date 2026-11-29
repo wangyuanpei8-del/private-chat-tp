@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=25';
+} from './common.js?v=26';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 26, date: '11月29日', items: ['顶部也显示自己的名字和今天打开了几次'] },
   { v: 25, date: '11月29日', items: ['顶部去掉 Notes 标题，只显示对方名字和在线状态'] },
   { v: 24, date: '11月29日', items: ['顶部标题栏变窄，聊天区域更大', '输入框稍微加大，更好点'] },
   { v: 23, date: '11月29日', items: ['修复 iPhone 主屏幕 App 底部的空白条（需要删掉图标后重新添加到主屏幕一次）', '更新记录太长时可以滚动查看'] },
@@ -246,6 +247,11 @@ async function start(role, issue, token, encodedKey) {
     tagline.replaceChildren(who, presence ? ' · ' + presence : '');
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
+    // My own line: my name and how many times I opened the chat today.
+    const self = $('#self');
+    const mine = myOpens.filter(x => sameDay(x, now())).length;
+    self.textContent = `我 ${nameOf(role)}` + (mine ? ` · 今天打开 ${mine} 次` : '');
+    self.hidden = false;
   }
 
   // ---------- presence (last online, opens today) ----------
@@ -311,7 +317,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function beat(opened) {
-    if (opened) myOpens.push(now());
+    if (opened) { myOpens.push(now()); updateHeader(); }
     if (!myOpensLoaded) return; // first sync not done yet; it beats right after
     if (beating) { beatAgain = true; return; }
     beating = true;
