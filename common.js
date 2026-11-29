@@ -35,7 +35,7 @@ export function decodeName(encoded) {
 }
 
 export function makeApi(token) {
-  return async function api(method, path, body, headers = {}) {
+  return async function api(method, path, body, headers = {}, timeout = 15000) {
     const response = await fetch(API + path, {
       method,
       headers: {
@@ -49,7 +49,7 @@ export function makeApi(token) {
       cache: 'no-store',
       credentials: 'omit',
       referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(15000),
+      signal: AbortSignal.timeout(timeout),
     });
     if (response.status === 304 || response.status === 204) return { status: response.status, headers: response.headers, data: null };
     const data = await response.json().catch(() => null);

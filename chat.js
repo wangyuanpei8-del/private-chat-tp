@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=17';
+} from './common.js?v=18';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -17,6 +17,18 @@ const emptyTitle = $('#empty-title');
 const emptyDetail = $('#empty-detail');
 const veil = $('#veil');
 const more = $('#more');
+
+// Keep the app exactly over the visible area (also while the iPhone keyboard is up), so the page never slides.
+if (window.visualViewport) {
+  const root = document.documentElement.style;
+  const fit = () => {
+    root.setProperty('--app-height', visualViewport.height + 'px');
+    root.setProperty('--app-top', visualViewport.offsetTop + 'px');
+  };
+  visualViewport.addEventListener('resize', fit);
+  visualViewport.addEventListener('scroll', fit);
+  fit();
+}
 
 const MINUTE = 60 * 1000;
 const POLL_ACTIVE = 1000; // someone wrote in the last minute
@@ -74,7 +86,17 @@ if (!window.isSecureContext || !crypto.subtle) {
   try { localStorage.setItem(SAVED_LINK, hash); } catch {}
   document.title = APP_TITLE;
   $('#name').textContent = APP_TITLE;
-  if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch(() => {});
+  if ('serviceWorker' in navigator) {
+    // A new version takes over in the background; switch to it at once (unless something is being typed).
+    const hadController = !!navigator.serviceWorker.controller;
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController) return;
+      const reload = () => location.reload();
+      if (!draft.value.trim()) reload();
+      else document.addEventListener('visibilitychange', reload, { once: true });
+    });
+    navigator.serviceWorker.register('sw.js').then(registration => registration.update()).catch(() => {});
+  }
   start(...link.slice(1, 5)).catch(error => {
     console.error(error);
     setStatus('无法打开', 'error');
@@ -481,8 +503,11 @@ async function start(role, issue, token, encodedKey) {
     }
 
     const seen = new Set();
-    for (const [groupKey, parts] of groups) {
-      parts.sort((x, y) => (x.meta.i || 0) - (y.meta.i || 0));
+    for (const [groupKey, all] of groups) {
+      // A retry after a timed-out upload can store the same piece twice: keep the first, drop the rest.
+      all.sort((x, y) => (x.meta.i || 0) - (y.meta.i || 0) || x.id - y.id);
+      const parts = all.filter((p, index) => !index || (p.meta.i || 0) !== (all[index - 1].meta.i || 0));
+      for (const extra of all) if (!parts.includes(extra)) deleteComment(extra.id).catch(() => {});
       const head = parts.find(p => !p.meta.i) || parts[0];
       const total = head.meta.n || 1;
       const complete = parts.length === total && parts.every((p, index) => (p.meta.i || 0) === index);
@@ -658,7 +683,7 @@ async function start(role, issue, token, encodedKey) {
       for (let index = p.posted.length; index < total; index++) {
         const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j' };
         const startedAt = Date.now();
-        const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) });
+        const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) }, {}, total > 1 ? 90000 : 30000);
         learnClock(data.created_at, startedAt);
         p.posted.push(data);
       }
