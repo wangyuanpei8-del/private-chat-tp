@@ -89,7 +89,7 @@ main {
 
 /* ---------- header ---------- */
 header {
-  padding: max(.8rem, env(safe-area-inset-top)) clamp(1rem, 5vw, 1.75rem) .8rem;
+  padding: max(.4rem, env(safe-area-inset-top)) clamp(.9rem, 4vw, 1.5rem) .4rem;
   display: flex;
   align-items: center;
   gap: .75rem;
@@ -99,8 +99,8 @@ header {
   z-index: 2;
 }
 header > div { flex: 1; min-width: 0; }
-h1 { font-size: clamp(1.15rem, 4.2vw, 1.45rem); margin: 0 0 .15rem; font-weight: 650; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-header p, small { color: var(--muted); font-size: .78rem; margin: 0; }
+h1 { font-size: 1.05rem; line-height: 1.25; margin: 0; font-weight: 650; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+header p, small { color: var(--muted); font-size: .72rem; margin: 0; }
 header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #tagline[data-online="true"]::before { content: ""; display: inline-block; width: .45rem; height: .45rem; margin-right: .35rem; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #fff 0 15%, var(--ok) 45%); box-shadow: 0 0 6px var(--ok), 0 0 2px var(--ok); vertical-align: .05rem; }
 #status:empty { display: none; }
@@ -110,7 +110,7 @@ header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #status[data-state="warn"]::before { background: var(--warn); }
 #status[data-state="error"] { color: var(--danger); }
 #status[data-state="error"]::before { background: var(--danger); }
-#more { flex: none; }
+#more { flex: none; min-height: 2.2rem; min-width: 2.2rem; }
 #status[data-state="ok"] { font-size: 0; gap: 0; }
 #jump { position: absolute; left: 50%; bottom: 5.5rem; transform: translateX(-50%); min-height: 2.2rem; padding: .3rem 1rem; border-radius: 999px; box-shadow: var(--shadow); z-index: 4; font-size: .85rem; animation: enter .2s ease; }
 
@@ -208,22 +208,22 @@ button.link:hover { color: var(--text); }
 #reply-bar button { min-height: 1.8rem; min-width: 1.8rem; font-size: 1rem; }
 textarea {
   width: 100%;
-  min-height: 2.5rem;
+  min-height: 2.75rem;
   max-height: 40dvh;
   resize: none;
   border: 1px solid var(--field-line);
-  border-radius: 1.25rem;
+  border-radius: 1.375rem;
   background: var(--field);
   color: inherit;
   font: inherit;
   font-size: max(16px, 1rem); /* below 16px iOS zooms the page when typing */
   line-height: 1.45;
-  padding: .45rem .9rem;
+  padding: .6rem .95rem;
   transition: border-color .2s;
 }
 textarea:focus { border-color: var(--accent); outline: none; }
-#send { border-radius: 1.25rem; padding-inline: 1rem; min-height: 2.5rem; }
-#attach { min-height: 2.5rem; }
+#send { border-radius: 1.375rem; padding-inline: 1.05rem; min-height: 2.75rem; }
+#attach { min-height: 2.75rem; }
 /* Keyboard up: no home-indicator gap needed under the input. */
 [data-keyboard] #composer { padding-bottom: .45rem; }
 #error { grid-column: 1 / -1; color: var(--danger); margin: 0; font-size: .85rem; }
