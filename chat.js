@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=14';
+} from './common.js?v=15';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -23,6 +23,11 @@ const POLL_ACTIVE = 1000; // someone wrote in the last minute
 const POLL_FOCUSED = 2000;
 const POLL_VISIBLE = 4000;
 const POLL_HIDDEN = 30000;
+// Presence: one encrypted comment per person, edited while the page is open.
+const PRESENCE = 'pc1p ';
+const BEAT = 60 * 1000;          // heartbeat while the page is visible
+const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
+const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
 const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
@@ -146,6 +151,13 @@ async function start(role, issue, token, encodedKey) {
   let pendingCounter = 0;
   let lastActivity = 0;
   let saveTimer;
+  let myPresence = null;    // id of my presence comment
+  let myOpens = [];         // times I opened the chat (last two days)
+  let myOpensLoaded = false;
+  let otherPresence = null; // { seen, on, opens }
+  const presenceCache = new Map();
+  let beating = false, beatAgain = false;
+  let hiddenSince = document.visibilityState === 'visible' ? 0 : 1;
   const cacheKey = `room:${repo}:${issue}`;
 
   const now = () => Date.now() + clockOffset;
@@ -167,8 +179,106 @@ async function start(role, issue, token, encodedKey) {
 
   function updateHeader() {
     const tagline = $('#tagline');
-    tagline.textContent = `和 ${nameOf(other)} 的对话 · 端到端加密`;
+    const presence = presenceText();
+    tagline.textContent = presence ? `${nameOf(other)} · ${presence}` : `和 ${nameOf(other)} 的对话 · 端到端加密`;
+    tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
+  }
+
+  // ---------- presence (last online, opens today) ----------
+
+  const sameDay = (x, y) => new Date(x).toDateString() === new Date(y).toDateString();
+
+  function presenceText() {
+    const p = otherPresence;
+    if (!p) return '';
+    const t = now();
+    const ago = t - p.seen;
+    let seen;
+    if (p.on && ago < ONLINE_WINDOW) seen = '在线';
+    else if (ago < MINUTE) seen = '刚刚在线';
+    else if (ago < HOUR) seen = Math.floor(ago / MINUTE) + ' 分钟前在线';
+    else seen = (dayOf(p.seen) === '今天' ? '' : dayOf(p.seen) + ' ') + timeOf(p.seen) + ' 在线';
+    const opens = p.opens.filter(x => sameDay(x, t)).length;
+    return seen + ` · 今天打开 ${opens} 次`;
+  }
+
+  function parsePresence(body) {
+    if (typeof body !== 'string' || !body.startsWith(PRESENCE)) return null;
+    const newline = body.indexOf('\n');
+    try {
+      const meta = JSON.parse(body.slice(PRESENCE.length, newline));
+      if (meta.f !== 'a' && meta.f !== 'b') return null;
+      return { f: meta.f, cipher: body.slice(newline + 1).trim() };
+    } catch { return null; }
+  }
+
+  async function openPresence(c) {
+    const cacheId = c.id + ':' + c.raw.updated_at;
+    if (!presenceCache.has(cacheId)) {
+      presenceCache.set(cacheId, decryptJson(key, 'pc1p|' + c.presence.f, c.presence.cipher).catch(() => null));
+    }
+    return presenceCache.get(cacheId);
+  }
+
+  async function readPresence() {
+    const mine = [], theirs = [];
+    for (const c of comments.values()) {
+      if (c.presence?.f === role) mine.push(c);
+      else if (c.presence?.f === other) theirs.push(c);
+    }
+    const newest = list => list.sort((x, y) => y.updated - x.updated)[0];
+    const myLatest = newest(mine);
+    if (myLatest) {
+      myPresence = myLatest.id;
+      // Two tabs or devices may each have made one: keep the newest.
+      for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
+      if (!myOpensLoaded) {
+        const data = await openPresence(myLatest);
+        if (Array.isArray(data?.opens)) myOpens = [...new Set([...data.opens.filter(Number.isFinite), ...myOpens])].sort((a, b) => a - b);
+      }
+    }
+    myOpensLoaded = true;
+    const latest = newest(theirs);
+    if (latest) {
+      const data = await openPresence(latest);
+      if (data) otherPresence = { seen: latest.updated, on: !!data.on, opens: Array.isArray(data.opens) ? data.opens.filter(Number.isFinite) : [] };
+    }
+    updateHeader();
+  }
+
+  async function beat(opened) {
+    if (opened) myOpens.push(now());
+    if (!myOpensLoaded) return; // first sync not done yet; it beats right after
+    if (beating) { beatAgain = true; return; }
+    beating = true;
+    try {
+      const t = now();
+      myOpens = myOpens.filter(x => t - x < 48 * HOUR).slice(-100);
+      const on = document.visibilityState === 'visible';
+      const body = PRESENCE + JSON.stringify({ f: role }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens });
+      let data = null;
+      if (myPresence) {
+        try {
+          ({ data } = await api('PATCH', `${base}/comments/${myPresence}`, { body }));
+        } catch (error) {
+          if (error.status !== 404) throw error;
+          comments.delete(myPresence);
+          myPresence = null;
+        }
+      }
+      if (!data) {
+        ({ data } = await api('POST', `${base}/${issue}/comments`, { body }));
+        myPresence = data.id;
+        issueEtag = null;
+      }
+      store(data);
+      if (commentCount >= 0) commentCount = Math.max(commentCount, comments.size);
+      saveCache();
+    } catch {} finally {
+      beating = false;
+      if (beatAgain) { beatAgain = false; beat(false); }
+    }
   }
 
   // ---------- GitHub sync ----------
@@ -178,6 +288,7 @@ async function start(role, issue, token, encodedKey) {
     comments.set(raw.id, {
       id: raw.id,
       meta: parsed?.meta ?? null,
+      presence: parsed ? null : parsePresence(raw.body),
       cipher: parsed?.cipher ?? '',
       created: Date.parse(raw.created_at),
       updated: Date.parse(raw.updated_at),
@@ -277,6 +388,7 @@ async function start(role, issue, token, encodedKey) {
       changed = true;
     }
     if (changed || firstLoad) await rebuild();
+    if (changed || firstLoad || !myOpensLoaded) await readPresence();
   }
 
   async function poll() {
@@ -336,7 +448,7 @@ async function start(role, issue, token, encodedKey) {
   function saveCache() {
     clearTimeout(saveTimer);
     saveTimer = setTimeout(() => {
-      const list = [...comments.values()].filter(c => c.meta).map(({ raw }) => ({
+      const list = [...comments.values()].filter(c => c.meta || c.presence).map(({ raw }) => ({
         id: raw.id, body: raw.body, created_at: raw.created_at, updated_at: raw.updated_at,
       }));
       cacheSet(cacheKey, { v: 1, comments: list, issueBody }).catch(() => {});
@@ -351,6 +463,7 @@ async function start(role, issue, token, encodedKey) {
     await loadConfig();
     needFull = false;
     await rebuild();
+    await readPresence().catch(() => {});
     return true;
   }
 
@@ -1343,11 +1456,22 @@ async function start(role, issue, token, encodedKey) {
   const look = () => { if (!attention) { attention = true; onAttention(); } };
   window.addEventListener('focus', () => { attention = true; onAttention(); });
   window.addEventListener('blur', () => { attention = false; onAttention(); });
-  document.addEventListener('visibilitychange', () => { attention = document.visibilityState === 'visible'; onAttention(); });
+  document.addEventListener('visibilitychange', () => {
+    attention = document.visibilityState === 'visible';
+    onAttention();
+    if (document.visibilityState === 'visible') {
+      beat(hiddenSince && Date.now() - hiddenSince >= NEW_OPEN_AFTER);
+      hiddenSince = 0;
+    } else {
+      hiddenSince = Date.now();
+      beat(false); // tell the other side we left
+    }
+  });
+  setInterval(() => { if (document.visibilityState === 'visible') beat(false); }, BEAT);
   document.addEventListener('pointerdown', look, true);
   document.addEventListener('keydown', look, true);
   veil.addEventListener('pointerdown', () => { window.focus(); attention = true; onAttention(); });
-  setInterval(() => { sweep(); render(); }, 30000);
+  setInterval(() => { sweep(); render(); updateHeader(); }, 30000);
 
   setTheme(currentTheme());
   updateHeader();
@@ -1359,4 +1483,5 @@ async function start(role, issue, token, encodedKey) {
   }
   await poll();
   scrollToBottom();
+  beat(document.visibilityState === 'visible');
 }
