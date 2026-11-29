@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=29';
+} from './common.js?v=30';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 30, date: '11月29日', items: ['修好上一版导致的“一直未读”和连接很慢：不再反复下载整个聊天记录', '已读标记先发，对方看到后更快显示已读'] },
   { v: 29, date: '11月29日', items: ['顶部对方的在线时间单独一行，不会再被截断', '修好图片偶尔一直显示“加载中”的问题', '新增保存图片：打开大图点“保存图片”，或长按图片消息'] },
   { v: 28, date: '11月29日', items: ['修好头像加入后页面被撑宽、右边被切掉的问题', '自己的头像也会显示在自己的消息旁边', '头像改到每段话的第一句旁边'] },
   { v: 27, date: '11月29日', items: ['新增头像：⋯ → 更换头像，可以选内置的小动物，也可以上传自己的图片'] },
@@ -235,7 +236,7 @@ async function start(role, issue, token, encodedKey) {
   let sinceState = { url: '', etag: null };
   let maxUpdated = null;
   let needFull = true;
-  let lastFull = 0;
+  let lastHeal = 0;
   let clockOffset = 0;
   let pollTimer;
   let syncing = false;
@@ -418,10 +419,9 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function fetchFull() {
-    lastFull = now();
     const all = [];
     for (let page = 1; ; page++) {
-      const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`);
+      const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`, null, {}, 60000); // images make this big: give slow links time
       all.push(...data);
       if (data.length < 100) break;
     }
@@ -504,20 +504,39 @@ async function start(role, issue, token, encodedKey) {
     } else {
       // Both requests at once: on a slow connection this halves the time to notice a change.
       [changed] = await Promise.all([fetchSince(), fetchIssue()]);
-      if (needFull) {
-        await fetchFull();
-        needFull = false;
-        changed = true;
-      }
     }
-    if (commentCount >= 0 && commentCount !== comments.size) {
+    if (changed || firstLoad) {
+      await rebuild();
+      markRead(); // right away: read receipts must not wait for the slow catch-up below
+    }
+    // Slow catch-up, only when something looks off.
+    let more = false;
+    if (needFull || (commentCount >= 0 && commentCount !== comments.size)) {
       await fetchFull();
-      changed = true;
+      needFull = false;
+      more = true;
+    } else more = await fetchMissing();
+    if (more) await rebuild();
+    if (changed || more || firstLoad || !myOpensLoaded) await readPresence().catch(() => {});
+  }
+
+  // An image comes in pieces; a piece the list API showed late can slip past `since`.
+  // While one is missing, re-read only the comments from that image on, every 15 seconds.
+  async function fetchMissing() {
+    const missing = [...messages.values()].filter(m => !m.complete && !m.stale);
+    if (!missing.length || now() - lastHeal < 15000) return false;
+    lastHeal = now();
+    const since = new Date(Math.min(...missing.map(m => m.sentAt)) - 10000).toISOString().replace(/\.\d+Z$/, 'Z');
+    let changed = false;
+    for (let page = 1; ; page++) {
+      const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&since=${since}&page=${page}`, null, {}, 60000);
+      for (const raw of data) {
+        if (comments.get(raw.id)?.raw.updated_at !== raw.updated_at) changed = true;
+        store(raw);
+      }
+      if (data.length < 100) break;
     }
-    if (changed || firstLoad) await rebuild();
-    if (changed || firstLoad || !myOpensLoaded) await readPresence();
-    // An image comes in pieces; a piece the list API showed late can slip past `since`. Refetch everything while one is missing.
-    if (now() - lastFull > 15000 && [...messages.values()].some(m => !m.complete && !m.stale)) needFull = true;
+    return changed;
   }
 
   async function poll() {
@@ -683,11 +702,14 @@ async function start(role, issue, token, encodedKey) {
   // Read receipts: the reader stamps meta.r (ms) on every part of the other person's message.
   function markRead() {
     if (!focused() || !veil.hidden) return;
-    const stamp = Math.round(now());
     for (const message of messages.values()) {
-      if (message.from !== other || message.readAt || !message.complete || message.marking) continue;
+      if (message.from !== other || !message.complete || message.marking) continue;
+      const unmarked = message.ids.filter(id => comments.get(id)?.meta && !comments.get(id).meta.r)
+        .sort((x, y) => (comments.get(x).meta.i || 0) - (comments.get(y).meta.i || 0));
+      if (!unmarked.length) continue;
+      const stamp = message.readAt || Math.round(now());
       message.marking = true;
-      Promise.all(message.ids.map(async id => {
+      const patch = async id => {
         const comment = comments.get(id);
         if (!comment) return;
         const meta = { ...comment.meta, r: stamp };
@@ -695,10 +717,17 @@ async function start(role, issue, token, encodedKey) {
         const { data } = await api('PATCH', `${base}/comments/${id}`, { body: bodyFor(comment, meta) });
         learnClock(data.updated_at, startedAt);
         store(data);
-      })).then(() => {
-        message.readAt = stamp;
-        message.expiresAt = stamp + READ_TTL;
-        render();
+      };
+      // The first piece carries the read mark the other side sees, so it goes alone and first;
+      // an image's other (large) pieces follow, and are retried next time if they fail.
+      const [first, ...rest] = unmarked;
+      patch(first).then(() => {
+        if (!message.readAt) {
+          message.readAt = stamp;
+          message.expiresAt = stamp + READ_TTL;
+          render();
+        }
+        return Promise.all(rest.map(patch));
       }).catch(() => {}).finally(() => { message.marking = false; });
     }
   }
