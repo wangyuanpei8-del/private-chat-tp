@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=15';
+} from './common.js?v=16';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -1298,7 +1298,7 @@ async function start(role, issue, token, encodedKey) {
   function setTheme(value) {
     document.documentElement.dataset.theme = value;
     try { localStorage.setItem(THEME, value); } catch {}
-    document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#f7faf8' : '#151e1a';
+    document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#eef1f7' : '#0c1329';
   }
 
   // Notifications: the browser permission can't be revoked from a page, so we keep our own on/off switch.
