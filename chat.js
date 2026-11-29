@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=34';
+} from './common.js?v=35';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 35, date: '11月30日', items: ['修好手机上点“镜像”后按钮没反应：翻转后的图片不会再挡住按钮'] },
   { v: 34, date: '11月30日', items: ['修好选图片后预览卡住：照片先读进内存再处理，大图处理更快', '预览还在处理时也可以直接点发送'] },
   { v: 33, date: '11月30日', items: ['图片预览不再卡：先缩小再显示，三个按钮点了马上有反应'] },
   { v: 32, date: '11月30日', items: ['发图片前先预览，可以点“镜像”左右翻转；前置摄像头自拍会自动镜像'] },
@@ -910,7 +911,11 @@ async function start(role, issue, token, encodedKey) {
     sheet.dataset.busy = 'true';
     const img = new Image();
     img.alt = '';
+    const stage = document.createElement('div');
+    stage.className = 'stage';
+    stage.append(img);
     const bar = document.createElement('div');
+    bar.className = 'bar';
     const button = (label, className, onClick) => {
       const b = document.createElement('button');
       b.type = 'button';
@@ -921,7 +926,7 @@ async function start(role, issue, token, encodedKey) {
     };
     let ready = null, url = '', closed = false;
     const flip = button('镜像', 'flip', () => { mirror = !mirror; show(); });
-    const show = () => { img.style.transform = mirror ? 'scaleX(-1)' : ''; flip.setAttribute('aria-pressed', String(mirror)); };
+    const show = () => { img.classList.toggle('flipped', mirror); flip.setAttribute('aria-pressed', String(mirror)); };
     const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); };
     // Shrinking starts right away; the preview shows the small copy, never the full-size photo.
     const small = compress(file);
@@ -938,7 +943,7 @@ async function start(role, issue, token, encodedKey) {
     });
     bar.append(button('取消', 'cancel', close), flip, send);
     show();
-    sheet.append(img, bar);
+    sheet.append(stage, bar);
     document.body.append(sheet);
     try {
       ready = await small;

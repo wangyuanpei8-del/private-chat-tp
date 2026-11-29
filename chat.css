@@ -260,10 +260,15 @@ textarea:focus { border-color: var(--accent); outline: none; }
 #viewer img { max-width: 100vw; max-height: 100dvh; object-fit: contain; transform-origin: center; will-change: transform; pointer-events: none; }
 #viewer button { position: absolute; top: calc(env(safe-area-inset-top) + .6rem); right: .6rem; width: 2.6rem; height: 2.6rem; border-radius: 50%; border: 0; background: rgb(255 255 255 / .14); color: #fff; font-size: 1.1rem; }
 #viewer button.save { top: auto; right: auto; bottom: calc(env(safe-area-inset-bottom) + 1.2rem); left: 50%; transform: translateX(-50%); width: auto; height: 2.6rem; padding: 0 1.3rem; border-radius: 999px; font-size: .9rem; background: rgb(255 255 255 / .18); backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
-#preview { position: fixed; inset: 0; z-index: 10; display: grid; grid-template-rows: minmax(0, 1fr) auto; background: rgb(0 0 0 / .92); animation: fade .2s ease; }
-#preview img { width: 100%; height: 100%; object-fit: contain; padding: calc(env(safe-area-inset-top) + .8rem) .8rem .8rem; transition: transform .2s ease; }
-#preview > div { display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .6rem 1rem calc(env(safe-area-inset-bottom) + .9rem); }
-#preview[data-busy]::before { content: "处理中…"; position: absolute; inset: 0 0 5rem; display: grid; place-items: center; color: rgb(255 255 255 / .7); font-size: .9rem; }
+#preview { position: fixed; inset: 0; z-index: 10; display: flex; flex-direction: column; background: #000; animation: fade .2s ease; }
+/* The picture lives in its own clipped box under the buttons: on iPhone a flipped (transformed) image
+   is painted on top of later elements, so it must never be able to reach the button bar. */
+#preview .stage { position: relative; z-index: 0; flex: 1; min-height: 0; overflow: hidden; display: grid; place-items: center; padding: calc(env(safe-area-inset-top) + .8rem) .8rem .8rem; pointer-events: none; }
+#preview .stage img { display: block; max-width: 100%; max-height: 100%; object-fit: contain; }
+#preview .stage img.flipped { transform: scaleX(-1); }
+#preview[data-busy] .stage img { display: none; }
+#preview[data-busy] .stage::before { content: "处理中…"; color: rgb(255 255 255 / .7); font-size: .9rem; }
+#preview .bar { position: relative; z-index: 1; flex: none; display: flex; justify-content: space-between; align-items: center; gap: .8rem; padding: .6rem 1rem calc(env(safe-area-inset-bottom) + .9rem); background: #000; }
 #preview button { touch-action: manipulation; height: 2.75rem; padding: 0 1.3rem; border-radius: 999px; border: 0; font-size: .95rem; color: #fff; background: rgb(255 255 255 / .16); }
 #preview button.flip[aria-pressed="true"] { background: rgb(255 255 255 / .9); color: #111; }
 #preview button.send { background: linear-gradient(180deg, #7fd3ff, #1c8fd6); font-weight: 650; }
