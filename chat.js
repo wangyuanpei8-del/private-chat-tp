@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=31';
+} from './common.js?v=32';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 32, date: '11月30日', items: ['发图片前先预览，可以点“镜像”左右翻转；前置摄像头自拍会自动镜像'] },
   { v: 31, date: '11月29日', items: ['同步更省流量：有消息被删除时只核对编号，不再重新下载整个聊天', '图片压得更小，发送和加载都更快'] },
   { v: 30, date: '11月29日', items: ['修好上一版导致的“一直未读”和连接很慢：不再反复下载整个聊天记录', '已读标记先发，对方看到后更快显示已读'] },
   { v: 29, date: '11月29日', items: ['顶部对方的在线时间单独一行，不会再被截断', '修好图片偶尔一直显示“加载中”的问题', '新增保存图片：打开大图点“保存图片”，或长按图片消息'] },
@@ -892,19 +893,60 @@ async function start(role, issue, token, encodedKey) {
     resize();
   }
 
-  async function sendImage(file) {
+  // A picked photo is shown first, with a mirror switch: front-camera selfies come out flipped
+  // compared with what you saw while taking them, so those start mirrored.
+  async function sendImage(file, preview = true) {
     if (!file || !file.type.startsWith('image/')) return;
     showError('');
+    let mirror = await isSelfie(file);
+    if (!preview) return queueImage(file, mirror);
+    const url = URL.createObjectURL(file);
+    $('#preview')?.remove();
+    const sheet = document.createElement('div');
+    sheet.id = 'preview';
+    const img = new Image();
+    img.src = url;
+    img.alt = '';
+    const bar = document.createElement('div');
+    const button = (label, className, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = className;
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const flip = button('镜像', 'flip', () => { mirror = !mirror; show(); });
+    const show = () => { img.style.transform = mirror ? 'scaleX(-1)' : ''; flip.setAttribute('aria-pressed', String(mirror)); };
+    const close = () => { sheet.remove(); URL.revokeObjectURL(url); };
+    bar.append(
+      button('取消', 'cancel', close),
+      flip,
+      button('发送', 'send', () => { close(); queueImage(file, mirror); }),
+    );
+    show();
+    sheet.append(img, bar);
+    document.body.append(sheet);
+  }
+
+  async function queueImage(file, mirror) {
     try {
-      const img = await compress(file);
-      queue({ text: '', img, reply: takeReply() });
+      queue({ text: '', img: await compress(file, mirror), reply: takeReply() });
     } catch {
       showError('这张图片无法处理，换一张试试');
     }
   }
 
+  // iPhone photos name the lens in their EXIF data ("... front camera ...").
+  async function isSelfie(file) {
+    try {
+      const head = new Uint8Array(await file.slice(0, 128 * 1024).arrayBuffer());
+      return /front (truedepth )?camera/i.test(new TextDecoder('latin1').decode(head));
+    } catch { return false; }
+  }
+
   // Shrink until it fits the budget: GitHub comments are small, and every byte is downloaded by both sides.
-  async function compress(file) {
+  async function compress(file, mirror = false) {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
     const attempts = [[1440, .78], [1280, .72], [1280, .62], [1080, .6], [960, .55], [800, .5], [640, .45]];
     let blob, w, h;
@@ -918,6 +960,7 @@ async function start(role, issue, token, encodedKey) {
       const context = canvas.getContext('2d');
       context.fillStyle = '#fff';
       context.fillRect(0, 0, w, h);
+      if (mirror) context.setTransform(-1, 0, 0, 1, w, 0);
       context.drawImage(bitmap, 0, 0, w, h);
       blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
       if (blob && blob.size <= IMAGE_BUDGET) break;
@@ -1340,7 +1383,7 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { closeMenu(); $('#viewer')?.remove(); }
+    if (event.key === 'Escape') { closeMenu(); $('#viewer')?.remove(); $('#preview')?.remove(); }
   });
   panel.addEventListener('scroll', () => { if (menu && !menu.classList.contains('settings')) closeMenu(); }, { passive: true });
 
@@ -1810,14 +1853,14 @@ async function start(role, issue, token, encodedKey) {
   const fileInput = $('#file');
   $('#attach').addEventListener('click', () => fileInput.click());
   fileInput.addEventListener('change', () => {
-    [...fileInput.files].slice(0, 9).forEach(sendImage);
+    if (fileInput.files[0]) sendImage(fileInput.files[0]);
     fileInput.value = '';
   });
   draft.addEventListener('paste', event => {
     const files = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
     if (files.length) {
       event.preventDefault();
-      files.slice(0, 9).forEach(sendImage);
+      files.slice(0, 9).forEach(file => sendImage(file, files.length === 1));
     }
   });
 
