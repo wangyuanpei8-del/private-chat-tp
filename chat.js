@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=35';
+} from './common.js?v=36';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 36, date: '11月30日', items: ['图片秒出：对方先看到模糊的小图，清晰版到了自动替换', '发图更快：图片分段两段同时上传', '网络抖动后恢复更快：页面开着时最多 5 秒就重试，网络恢复立刻同步'] },
   { v: 35, date: '11月30日', items: ['修好手机上点“镜像”后按钮没反应：翻转后的图片不会再挡住按钮'] },
   { v: 34, date: '11月30日', items: ['修好选图片后预览卡住：照片先读进内存再处理，大图处理更快', '预览还在处理时也可以直接点发送'] },
   { v: 33, date: '11月30日', items: ['图片预览不再卡：先缩小再显示，三个按钮点了马上有反应'] },
@@ -442,7 +443,7 @@ async function start(role, issue, token, encodedKey) {
     const since = new Date(Date.parse(maxUpdated) - 3000).toISOString().replace(/\.\d+Z$/, 'Z');
     const url = `${base}/${issue}/comments?per_page=100&since=${since}`;
     const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
-    const result = await api('GET', url, null, headers);
+    const result = await api('GET', url, null, headers, 8000); // small and frequent: give up fast and retry
     if (result.status === 304) return false;
     sinceState = { url, etag: result.headers.get('ETag') };
     if (result.data.length >= 100) { needFull = true; return false; }
@@ -457,7 +458,7 @@ async function start(role, issue, token, encodedKey) {
 
   // The issue itself: comment count (to notice deletions) and the encrypted nicknames.
   async function fetchIssue() {
-    const result = await api('GET', `${base}/${issue}`, null, issueEtag ? { 'If-None-Match': issueEtag } : {});
+    const result = await api('GET', `${base}/${issue}`, null, issueEtag ? { 'If-None-Match': issueEtag } : {}, 8000);
     if (result.status === 304) return;
     issueEtag = result.headers.get('ETag');
     commentCount = result.data.comments;
@@ -609,7 +610,9 @@ async function start(role, issue, token, encodedKey) {
     clearTimeout(pollTimer);
     const active = focused() && now() - lastActivity < MINUTE;
     const delay = active ? POLL_ACTIVE : focused() ? POLL_FOCUSED : document.visibilityState === 'visible' ? POLL_VISIBLE : POLL_HIDDEN;
-    pollTimer = setTimeout(poll, failures ? Math.min(delay * 2 ** failures, 60000) : delay);
+    // After a failure, back off gently: while the page is open, never wait more than 5 s to try again.
+    const cap = document.visibilityState === 'visible' ? 5000 : 60000;
+    pollTimer = setTimeout(poll, failures ? Math.min(Math.max(delay, 1000) * 2 ** (failures - 1), cap) : delay);
   }
 
   function deleteComment(id) {
@@ -694,6 +697,7 @@ async function start(role, issue, token, encodedKey) {
         message.payload = opened;
         message.broken = !opened;
       }
+      if (!complete && head.meta.t && !message.thumb) message.thumb = await decryptJson(key, 'pc1t', head.meta.t).catch(() => null);
       message.reactions = head.meta.x ? await openReactions(head.meta.x) : {};
       messages.set(groupKey, message);
 
@@ -846,20 +850,33 @@ async function start(role, issue, token, encodedKey) {
         }
         const cipher = await encryptBytes(key, 'pc1|' + role, packPayload(header, data));
         p.chunks = [];
-        for (let at = 0; at < cipher.length; at += CHUNK_CHARS) p.chunks.push(cipher.slice(at, at + CHUNK_CHARS));
+        // A big message starts with a tiny first piece carrying the encrypted thumbnail: it arrives first.
+        let at = 0;
+        if (p.payload.img?.thumb && cipher.length > CHUNK_CHARS) {
+          p.thumb = await encryptJson(key, 'pc1t', { d: p.payload.img.thumb, w: p.payload.img.w, h: p.payload.img.h });
+          p.chunks.push(cipher.slice(0, 1000));
+          at = 1000;
+        }
+        for (; at < cipher.length; at += CHUNK_CHARS) p.chunks.push(cipher.slice(at, at + CHUNK_CHARS));
       }
       const total = p.chunks.length;
-      for (let index = p.posted.length; index < total; index++) {
+      // An image's pieces go up two at a time (about twice as fast on a slow link); p.posted is indexed by piece.
+      const todo = [...Array(total).keys()].filter(index => !p.posted[index]);
+      const upload1 = async index => {
         const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j' };
+        if (index === 0 && p.thumb) meta.t = p.thumb;
         const startedAt = Date.now();
         const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) }, {}, total > 1 ? 90000 : 30000);
         learnClock(data.created_at, startedAt);
-        p.posted.push(data);
-      }
+        p.posted[index] = data;
+      };
+      const upload = async () => { for (let index; (index = todo.shift()) !== undefined;) await upload1(index); };
+      if (p.thumb && todo[0] === 0) await upload1(todo.shift()); // thumbnail piece first, alone
+      await Promise.all([upload(), upload()]);
       // Done: hand the view over to the real message so it doesn't re-animate.
       clearTimeout(p.slowTimer);
       pending.delete(p.key);
-      for (const raw of p.posted) store(raw);
+      for (const raw of p.posted) if (raw) store(raw);
       commentCount = comments.size;
       issueEtag = null;
       const realKey = total > 1 ? 'g' + p.g : 'c' + p.posted[0].id;
@@ -1026,6 +1043,11 @@ async function start(role, issue, token, encodedKey) {
       if (blob && blob.size <= IMAGE_BUDGET) break;
     }
     const size = { w: canvas.width, h: canvas.height };
+    // A tiny copy (~1 KB) goes out first so the other side sees the picture at once.
+    const t = Math.min(1, 40 / Math.max(size.w, size.h));
+    const thumb = draw(canvas, Math.max(1, Math.round(size.w * t)), Math.max(1, Math.round(size.h * t)), false);
+    size.thumb = thumb.toDataURL('image/jpeg', .5);
+    thumb.width = 0;
     canvas.width = 0;
     base.width = 0; // let iPhone Safari free the canvas memory now
     if (!blob) throw new Error('encode failed');
@@ -1088,7 +1110,7 @@ async function start(role, issue, token, encodedKey) {
     return svg;
   }
 
-  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), m.reactions, names]);
+  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), Boolean(m.thumb), m.reactions, names]);
   const metaSignature = m => JSON.stringify([
     m.pending ? m.state + m.tries + (m.slow ? 's' : '') : 'ok', m.readAt ? 1 : 0,
     m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
@@ -1138,6 +1160,19 @@ async function start(role, issue, token, encodedKey) {
     if (m.broken || m.stale) {
       bubble.classList.add('broken');
       bubble.textContent = m.stale ? '（这条消息没有发送完整）' : '（无法解密这条消息）';
+    } else if (!payload && typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) {
+      // Blurred thumbnail at the final size until the full picture arrives: no jump when it does.
+      bubble.classList.add('has-image', 'thumb');
+      const img = new Image();
+      img.src = m.thumb.d;
+      img.alt = '';
+      if (m.thumb.w && m.thumb.h) {
+        img.width = m.thumb.w;
+        img.height = m.thumb.h;
+        img.style.aspectRatio = `${m.thumb.w} / ${m.thumb.h}`;
+        img.style.height = 'auto';
+      }
+      bubble.append(img);
     } else if (!payload) {
       bubble.classList.add('loading');
       bubble.textContent = '图片加载中…';
@@ -1165,6 +1200,7 @@ async function start(role, issue, token, encodedKey) {
             view.img.style.aspectRatio = `${payload.img.w} / ${payload.img.h}`;
             view.img.style.height = 'auto';
           }
+          if (typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) view.img.style.background = `center / cover no-repeat url("${m.thumb.d}")`; // shown while the full picture decodes
           view.img.addEventListener('click', event => { event.stopPropagation(); openViewer(view.url); });
           view.img.addEventListener('load', () => { if (pinned) scrollToBottom(); });
         }
@@ -1982,6 +2018,7 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   setInterval(() => { if (document.visibilityState === 'visible') beat(false); }, BEAT);
+  window.addEventListener('online', () => { failures = 0; poll(); }); // network back: catch up at once
   document.addEventListener('pointerdown', look, true);
   document.addEventListener('keydown', look, true);
   veil.addEventListener('pointerdown', () => { window.focus(); attention = true; onAttention(); });

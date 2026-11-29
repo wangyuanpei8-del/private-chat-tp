@@ -178,6 +178,9 @@ header > .avatar { flex: none; width: 2.6rem; height: 2.6rem; }
 .bubble.has-image { padding: .3rem; }
 .bubble.has-image .text { padding: .35rem .5rem .2rem; }
 .bubble img { display: block; max-width: 100%; max-height: 22rem; border-radius: .85rem; cursor: zoom-in; background: color-mix(in srgb, var(--text) 8%, transparent); }
+.bubble.thumb { overflow: hidden; }
+.bubble.thumb img { filter: blur(8px); transform: scale(1.04); cursor: default; animation: breathe 1.4s ease-in-out infinite alternate; }
+@keyframes breathe { to { opacity: .75; } }
 .quote { display: block; font-size: .8rem; line-height: 1.4; margin: 0 0 .35rem; padding: .3rem .55rem; border-left: 3px solid currentColor; border-radius: .4rem; background: color-mix(in srgb, currentColor 10%, transparent); opacity: .85; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bubble.has-image .quote { margin: .2rem .2rem .35rem; }
 .quote b { font-weight: 600; margin-right: .3em; }
