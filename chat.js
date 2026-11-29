@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=30';
+} from './common.js?v=31';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -50,13 +50,14 @@ const PRESENCE = 'pc1p ';
 const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
 const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
-const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
+const IMAGE_BUDGET = 140 * 1024; // bytes after compression (~3–4 comments): small enough for a slow link
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
 const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 31, date: '11月29日', items: ['同步更省流量：有消息被删除时只核对编号，不再重新下载整个聊天', '图片压得更小，发送和加载都更快'] },
   { v: 30, date: '11月29日', items: ['修好上一版导致的“一直未读”和连接很慢：不再反复下载整个聊天记录', '已读标记先发，对方看到后更快显示已读'] },
   { v: 29, date: '11月29日', items: ['顶部对方的在线时间单独一行，不会再被截断', '修好图片偶尔一直显示“加载中”的问题', '新增保存图片：打开大图点“保存图片”，或长按图片消息'] },
   { v: 28, date: '11月29日', items: ['修好头像加入后页面被撑宽、右边被切掉的问题', '自己的头像也会显示在自己的消息旁边', '头像改到每段话的第一句旁边'] },
@@ -434,7 +435,7 @@ async function start(role, issue, token, encodedKey) {
   // Only comments created or edited since the newest one we have. 304s are free.
   async function fetchSince() {
     if (!maxUpdated) return false;
-    const since = new Date(Date.parse(maxUpdated) - 10000).toISOString().replace(/\.\d+Z$/, 'Z');
+    const since = new Date(Date.parse(maxUpdated) - 3000).toISOString().replace(/\.\d+Z$/, 'Z');
     const url = `${base}/${issue}/comments?per_page=100&since=${since}`;
     const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
     const result = await api('GET', url, null, headers);
@@ -511,13 +512,42 @@ async function start(role, issue, token, encodedKey) {
     }
     // Slow catch-up, only when something looks off.
     let more = false;
-    if (needFull || (commentCount >= 0 && commentCount !== comments.size)) {
+    if (needFull) {
       await fetchFull();
       needFull = false;
       more = true;
+    } else if (commentCount >= 0 && commentCount !== comments.size) {
+      more = await reconcile().catch(() => false);
+      if (commentCount !== comments.size) { await fetchFull(); more = true; }
     } else more = await fetchMissing();
     if (more) await rebuild();
     if (changed || more || firstLoad || !myOpensLoaded) await readPresence().catch(() => {});
+  }
+
+  // The comment count changed in a way `since` can't explain (a deletion, or a piece we missed).
+  // Ask GraphQL for just the ids (a few KB) instead of downloading every message again (MBs with images),
+  // then fetch only the comments we don't have.
+  async function reconcile() {
+    const [owner, name] = repo.split('/');
+    const query = 'query($o:String!,$n:String!,$i:Int!,$c:String){repository(owner:$o,name:$n){issue(number:$i){comments(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{databaseId updatedAt}}}}}';
+    const server = new Map();
+    let cursor = null;
+    for (;;) {
+      const { data } = await api('POST', '/graphql', { query, variables: { o: owner, n: name, i: Number(issue), c: cursor } }, {}, 30000);
+      const page = data?.data?.repository?.issue?.comments;
+      if (!page) throw new Error('graphql');
+      for (const node of page.nodes) server.set(node.databaseId, node.updatedAt);
+      if (!page.pageInfo.hasNextPage) break;
+      cursor = page.pageInfo.endCursor;
+    }
+    let changed = false;
+    for (const id of [...comments.keys()]) if (!server.has(id)) { comments.delete(id); changed = true; }
+    const wanted = [...server].filter(([id, updated]) => comments.get(id)?.raw.updated_at !== updated).map(([id]) => id);
+    if (wanted.length > 40) throw new Error('too many');
+    const fetched = await Promise.all(wanted.map(id => api('GET', `${base}/comments/${id}`, null, {}, 30000).then(r => r.data, e => { if (e.status === 404) return null; throw e; })));
+    for (const raw of fetched) if (raw) { store(raw); changed = true; }
+    if (changed) saveCache();
+    return changed;
   }
 
   // An image comes in pieces; a piece the list API showed late can slip past `since`.
@@ -876,7 +906,7 @@ async function start(role, issue, token, encodedKey) {
   // Shrink until it fits the budget: GitHub comments are small, and every byte is downloaded by both sides.
   async function compress(file) {
     const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
-    const attempts = [[1600, .82], [1600, .7], [1280, .7], [1280, .58], [1024, .55], [800, .5], [640, .45]];
+    const attempts = [[1440, .78], [1280, .72], [1280, .62], [1080, .6], [960, .55], [800, .5], [640, .45]];
     let blob, w, h;
     for (const [max, quality] of attempts) {
       const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
