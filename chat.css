@@ -77,6 +77,7 @@ header > div { flex: 1; min-width: 0; }
 h1 { font-size: clamp(1.15rem, 4.2vw, 1.45rem); margin: 0 0 .15rem; font-weight: 650; letter-spacing: .04em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 header p, small { color: var(--muted); font-size: .78rem; margin: 0; }
 header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#tagline[data-online="true"]::before { content: ""; display: inline-block; width: .45rem; height: .45rem; margin-right: .35rem; border-radius: 50%; background: var(--ok); vertical-align: .05rem; }
 #status:empty { display: none; }
 #status { flex: none; display: inline-flex; align-items: center; gap: .4rem; color: var(--muted); font-size: .8rem; }
 #status::before { content: ""; width: .5rem; height: .5rem; border-radius: 50%; background: var(--muted); transition: background .3s; }
