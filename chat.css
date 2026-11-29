@@ -71,7 +71,9 @@ html { touch-action: pan-x pan-y; }
 * { box-sizing: border-box; }
 /* The page itself never moves: only the conversation scrolls. */
 html, body { height: 100%; }
-html:has(#app), html:has(#app) body { position: fixed; inset: 0; overflow: hidden; }
+/* Fixed in place; height follows main, because on iPhone home-screen apps the fixed-position area
+   is shorter than the screen and would cut off the bottom. */
+html:has(#app), html:has(#app) body { position: fixed; inset: 0 0 auto; height: var(--app-height, 100%); overflow: hidden; }
 body { margin: 0; overscroll-behavior: none; background: var(--bg); transition: background .25s; }
 main {
   position: relative;
