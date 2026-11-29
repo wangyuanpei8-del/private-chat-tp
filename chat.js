@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=20';
+} from './common.js?v=21';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -24,14 +24,22 @@ if (window.visualViewport) {
   let frame = 0, height = -1, top = -1;
   const fit = () => {
     frame = 0;
-    const h = Math.round(visualViewport.height), t = Math.max(0, Math.round(visualViewport.offsetTop));
-    if (h !== height) root.setProperty('--app-height', (height = h) + 'px');
+    // Only follow the visible area while the keyboard is up. Otherwise fill the whole screen:
+    // iPhone home-screen apps report a visible height without the status bar, which left a strip at the bottom.
+    // In an iPhone home-screen app the app owns the whole screen, so its full height is the screen's.
+    const full = navigator.standalone ? (innerWidth > innerHeight ? screen.width : screen.height) : document.documentElement.clientHeight;
+    const keyboard = full - visualViewport.height > 150;
+    document.documentElement.toggleAttribute('data-keyboard', keyboard);
+    const h = keyboard ? Math.round(visualViewport.height) : navigator.standalone ? Math.max(full, innerHeight) : 0;
+    const t = keyboard ? Math.max(0, Math.round(visualViewport.offsetTop)) : 0;
+    if (h !== height) { height = h; h ? root.setProperty('--app-height', h + 'px') : root.removeProperty('--app-height'); }
     if (t !== top) root.setProperty('--app-top', (top = t) + 'px');
   };
   // At most once per frame: the keyboard animation fires many events.
   const queueFit = () => { frame ||= requestAnimationFrame(fit); };
   visualViewport.addEventListener('resize', queueFit);
   visualViewport.addEventListener('scroll', queueFit);
+  addEventListener('orientationchange', () => setTimeout(queueFit, 300));
   fit();
 }
 
@@ -52,6 +60,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 21, date: '11月29日', items: ['整体更流畅：打字、发消息、显示时间都更省力', '底部铺满屏幕，输入框调小、更贴合'] },
   { v: 20, date: '11月29日', items: ['发送后输入框和键盘保持打开，可以连续发送', '点一下聊天内容，键盘就会收起'] },
   { v: 19, date: '11月29日', items: ['点输入框、弹出键盘时更顺滑，聊天内容不再乱跳', '新增更新公告，以后每次更新都能在 ⋯ → 更新记录 里看到'] },
   { v: 18, date: '11月29日', items: ['页面固定，只有聊天内容可以滑动', '有新版本时自动切换，不用再开两次', '修复网络慢时图片可能一直显示不完整的问题'] },
@@ -811,7 +820,10 @@ async function start(role, issue, token, encodedKey) {
 
   // ---------- rendering ----------
 
-  const timeOf = ms => new Date(ms).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  // Formatters are built once: creating them per message was the slowest part of drawing the list.
+  const timeFormat = new Intl.DateTimeFormat('zh-CN', { hour: '2-digit', minute: '2-digit', hour12: false });
+  const dateFormat = new Intl.DateTimeFormat('zh-CN', { month: 'long', day: 'numeric' });
+  const timeOf = ms => timeFormat.format(ms);
 
   function dayOf(ms) {
     const date = new Date(ms);
@@ -819,7 +831,7 @@ async function start(role, issue, token, encodedKey) {
     const days = Math.round((startOf(new Date()) - startOf(date)) / (24 * HOUR));
     if (days === 0) return '今天';
     if (days === 1) return '昨天';
-    return date.toLocaleDateString('zh-CN', { month: 'long', day: 'numeric' });
+    return dateFormat.format(date);
   }
 
   function remaining(ms) {
@@ -1559,9 +1571,16 @@ async function start(role, issue, token, encodedKey) {
 
   // ---------- composer ----------
 
+  // Grow the input with its text. Measuring forces a layout, so skip it while the text fits on one line.
+  let draftLines = 1;
   function resize() {
+    const multi = draft.value.includes('\n') || draft.value.length > 12;
+    if (!multi && draftLines === 1) return;
     draft.style.height = 'auto';
-    draft.style.height = draft.scrollHeight + 2 + 'px';
+    const height = draft.scrollHeight + 2;
+    draft.style.height = height + 'px';
+    draftLines = height > draft.clientHeight + 4 || multi ? 2 : 1;
+    if (!draft.value) { draft.style.height = ''; draftLines = 1; }
   }
 
   const fileInput = $('#file');

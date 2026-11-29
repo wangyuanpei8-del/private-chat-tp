@@ -115,7 +115,7 @@ header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #jump { position: absolute; left: 50%; bottom: 5.5rem; transform: translateX(-50%); min-height: 2.2rem; padding: .3rem 1rem; border-radius: 999px; box-shadow: var(--shadow); z-index: 4; font-size: .85rem; animation: enter .2s ease; }
 
 /* ---------- conversation ---------- */
-#conversation { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding: 1rem clamp(.6rem, 4vw, 1.75rem) 1.25rem; outline: none; overflow-anchor: none; }
+#conversation { min-height: 0; contain: strict; overflow-y: auto; overscroll-behavior: contain; padding: 1rem clamp(.6rem, 4vw, 1.75rem) 1.25rem; outline: none; overflow-anchor: none; }
 #conversation:has(#empty:not([hidden])) { display: grid; place-items: center; }
 #empty { max-width: 32rem; text-align: center; color: var(--muted); line-height: 1.6; }
 #empty-title { color: var(--text); font-size: 1.05rem; font-weight: 600; margin: 0 0 .4rem; }
@@ -195,7 +195,7 @@ button.link:hover { color: var(--text); }
 /* ---------- composer ---------- */
 #composer {
   border-top: 1px solid var(--line);
-  padding: .5rem clamp(.5rem, 3vw, 1.5rem) max(.5rem, calc(env(safe-area-inset-bottom) - .7rem));
+  padding: .45rem clamp(.5rem, 3vw, 1.5rem) max(.45rem, calc(env(safe-area-inset-bottom) - 1rem));
   display: grid;
   grid-template-columns: auto minmax(0, 1fr) auto;
   gap: .3rem .35rem;
@@ -208,22 +208,24 @@ button.link:hover { color: var(--text); }
 #reply-bar button { min-height: 1.8rem; min-width: 1.8rem; font-size: 1rem; }
 textarea {
   width: 100%;
-  min-height: 3rem;
+  min-height: 2.5rem;
   max-height: 40dvh;
   resize: none;
   border: 1px solid var(--field-line);
-  border-radius: 1.5rem;
+  border-radius: 1.25rem;
   background: var(--field);
   color: inherit;
   font: inherit;
   font-size: max(16px, 1rem); /* below 16px iOS zooms the page when typing */
   line-height: 1.45;
-  padding: .7rem 1rem;
+  padding: .45rem .9rem;
   transition: border-color .2s;
 }
 textarea:focus { border-color: var(--accent); outline: none; }
-#send { border-radius: 1.45rem; padding-inline: 1.2rem; min-height: 3rem; }
-#attach { min-height: 3rem; }
+#send { border-radius: 1.25rem; padding-inline: 1rem; min-height: 2.5rem; }
+#attach { min-height: 2.5rem; }
+/* Keyboard up: no home-indicator gap needed under the input. */
+[data-keyboard] #composer { padding-bottom: .45rem; }
 #error { grid-column: 1 / -1; color: var(--danger); margin: 0; font-size: .85rem; }
 
 
