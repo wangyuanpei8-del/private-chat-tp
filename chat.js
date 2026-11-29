@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=28';
+} from './common.js?v=29';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 29, date: '11月29日', items: ['顶部对方的在线时间单独一行，不会再被截断', '修好图片偶尔一直显示“加载中”的问题', '新增保存图片：打开大图点“保存图片”，或长按图片消息'] },
   { v: 28, date: '11月29日', items: ['修好头像加入后页面被撑宽、右边被切掉的问题', '自己的头像也会显示在自己的消息旁边', '头像改到每段话的第一句旁边'] },
   { v: 27, date: '11月29日', items: ['新增头像：⋯ → 更换头像，可以选内置的小动物，也可以上传自己的图片'] },
   { v: 26, date: '11月29日', items: ['顶部也显示自己的名字和今天打开了几次'] },
@@ -234,6 +235,7 @@ async function start(role, issue, token, encodedKey) {
   let sinceState = { url: '', etag: null };
   let maxUpdated = null;
   let needFull = true;
+  let lastFull = 0;
   let clockOffset = 0;
   let pollTimer;
   let syncing = false;
@@ -289,9 +291,13 @@ async function start(role, issue, token, encodedKey) {
     const presence = presenceText();
     const who = document.createElement('b');
     who.textContent = nameOf(other);
-    tagline.replaceChildren(who, presence ? ' · ' + presence : '');
+    tagline.replaceChildren(who);
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
+    // Their presence gets a line of its own so it is never cut off.
+    const seen = $('#seen');
+    seen.textContent = presence;
+    seen.hidden = !presence;
     // My own line: my name and how many times I opened the chat today.
     const self = $('#self');
     const mine = myOpens.filter(x => sameDay(x, now())).length;
@@ -412,6 +418,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function fetchFull() {
+    lastFull = now();
     const all = [];
     for (let page = 1; ; page++) {
       const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`);
@@ -427,7 +434,7 @@ async function start(role, issue, token, encodedKey) {
   // Only comments created or edited since the newest one we have. 304s are free.
   async function fetchSince() {
     if (!maxUpdated) return false;
-    const since = new Date(Date.parse(maxUpdated) - 2000).toISOString().replace(/\.\d+Z$/, 'Z');
+    const since = new Date(Date.parse(maxUpdated) - 10000).toISOString().replace(/\.\d+Z$/, 'Z');
     const url = `${base}/${issue}/comments?per_page=100&since=${since}`;
     const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
     const result = await api('GET', url, null, headers);
@@ -509,6 +516,8 @@ async function start(role, issue, token, encodedKey) {
     }
     if (changed || firstLoad) await rebuild();
     if (changed || firstLoad || !myOpensLoaded) await readPresence();
+    // An image comes in pieces; a piece the list API showed late can slip past `since`. Refetch everything while one is missing.
+    if (now() - lastFull > 15000 && [...messages.values()].some(m => !m.complete && !m.stale)) needFull = true;
   }
 
   async function poll() {
@@ -1190,6 +1199,7 @@ async function start(role, issue, token, encodedKey) {
       }));
     }
     if (m.payload.img) menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
+    if (m.payload.img) menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
     if (mine) {
       menu.append(menuItem(armed === m.key ? '确定撤回？再点一次' : '撤回', () => {
         if (armed !== m.key) {
@@ -1275,6 +1285,26 @@ async function start(role, issue, token, encodedKey) {
   });
   panel.addEventListener('scroll', () => { if (menu && !menu.classList.contains('settings')) closeMenu(); }, { passive: true });
 
+  // On iPhone the share sheet has "存储图像" (save to Photos); elsewhere it is a normal download.
+  async function saveImage(url) {
+    if (!url) return;
+    try {
+      const blob = await (await fetch(url)).blob();
+      const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
+      const file = new File([blob], `image-${Date.now()}.${ext}`, { type: blob.type || 'image/jpeg' });
+      if (navigator.canShare?.({ files: [file] })) {
+        await navigator.share({ files: [file] });
+        return;
+      }
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = file.name;
+      link.click();
+    } catch (error) {
+      if (error?.name !== 'AbortError') setStatus('保存失败', 'warn');
+    }
+  }
+
   // Full-screen image: pinch or double-tap to zoom the picture only, drag to move it,
   // tap or swipe down to close. The chat page itself never zooms.
   function openViewer(url) {
@@ -1291,7 +1321,12 @@ async function start(role, issue, token, encodedKey) {
     close.className = 'icon';
     close.setAttribute('aria-label', '关闭');
     close.textContent = '✕';
-    viewer.append(img, close);
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.className = 'save';
+    save.textContent = '保存图片';
+    save.addEventListener('click', event => { event.stopPropagation(); saveImage(url); });
+    viewer.append(img, close, save);
     document.body.append(viewer);
 
     const MAX = 5;
@@ -1323,7 +1358,7 @@ async function start(role, issue, token, encodedKey) {
 
     close.addEventListener('click', event => { event.stopPropagation(); dismiss(); });
     viewer.addEventListener('pointerdown', event => {
-      if (event.target === close) return;
+      if (event.target.closest('button')) return;
       viewer.setPointerCapture?.(event.pointerId);
       points.set(event.pointerId, { x: event.clientX, y: event.clientY });
       if (points.size === 1) {
