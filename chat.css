@@ -69,12 +69,15 @@ html { touch-action: pan-x pan-y; }
   color-scheme: light;
 }
 * { box-sizing: border-box; }
+/* The page itself never moves: only the conversation scrolls. */
 html, body { height: 100%; }
+html:has(#app), html:has(#app) body { position: fixed; inset: 0; overflow: hidden; }
 body { margin: 0; overscroll-behavior: none; background: var(--bg); transition: background .25s; }
 main {
   position: relative;
   max-width: 48rem;
-  height: 100%; /* not 100dvh: in iPhone home-screen apps that leaves a strip at the bottom */
+  height: var(--app-height, 100%);
+  transform: translateY(var(--app-top, 0px)); /* not 100dvh: in iPhone home-screen apps that leaves a strip at the bottom */
   margin: auto;
   display: grid;
   grid-template-rows: auto 1fr auto;
