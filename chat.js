@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=27';
+} from './common.js?v=28';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 28, date: '11月29日', items: ['修好头像加入后页面被撑宽、右边被切掉的问题', '自己的头像也会显示在自己的消息旁边', '头像改到每段话的第一句旁边'] },
   { v: 27, date: '11月29日', items: ['新增头像：⋯ → 更换头像，可以选内置的小动物，也可以上传自己的图片'] },
   { v: 26, date: '11月29日', items: ['顶部也显示自己的名字和今天打开了几次'] },
   { v: 25, date: '11月29日', items: ['顶部去掉 Notes 标题，只显示对方名字和在线状态'] },
@@ -947,13 +948,11 @@ async function start(role, issue, token, encodedKey) {
       view.metaSig = metaSig;
       view.meta = buildMeta(m);
     }
-    if (m.from === other) {
-      // Their avatar sits beside the last bubble of each run, like a messenger app.
-      if (!view.avatar) { view.avatar = new Image(); view.avatar.className = 'avatar'; view.avatar.alt = ''; }
-      const src = avatarOf(other);
-      if (view.avatarSrc !== src) { view.avatarSrc = src; view.avatar.src = src; }
-      if (view.li.firstChild !== view.avatar || view.li.children[1] !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.avatar, view.wrap, view.meta);
-    } else if (view.li.firstChild !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.wrap, view.meta);
+    // Both sides show an avatar beside the first bubble of each run, like a messenger app.
+    if (!view.avatar) { view.avatar = new Image(); view.avatar.className = 'avatar'; view.avatar.alt = ''; }
+    const src = avatarOf(m.from);
+    if (view.avatarSrc !== src) { view.avatarSrc = src; view.avatar.src = src; }
+    if (view.li.firstChild !== view.avatar || view.li.children[1] !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.avatar, view.wrap, view.meta);
   }
 
   function buildBubble(view, m) {
@@ -1083,11 +1082,11 @@ async function start(role, issue, token, encodedKey) {
     all.forEach((m, index) => {
       const day = dayOf(m.sentAt);
       if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
-      const next = all[index + 1];
-      const grouped = Boolean(next && !m.pending && !next.pending && next.from === m.from
-        && next.sentAt - m.sentAt < 3 * MINUTE && dayOf(next.sentAt) === day && (m.readAt ? 1 : 0) === (next.readAt ? 1 : 0));
+      const joined = (a, b) => Boolean(a && b && !a.pending && !b.pending && b.from === a.from
+        && b.sentAt - a.sentAt < 3 * MINUTE && dayOf(a.sentAt) === dayOf(b.sentAt) && (a.readAt ? 1 : 0) === (b.readAt ? 1 : 0));
       const view = ensureView(m);
-      view.li.classList.toggle('grouped', grouped);
+      view.li.classList.toggle('grouped', joined(m, all[index + 1]));
+      view.li.classList.toggle('follow', joined(all[index - 1], m));
       if (force) { view.sig = ''; view.metaSig = ''; }
       updateView(view, m);
       nodes.push(view.li);
