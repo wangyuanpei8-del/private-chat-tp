@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=26';
+} from './common.js?v=27';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 27, date: '11月29日', items: ['新增头像：⋯ → 更换头像，可以选内置的小动物，也可以上传自己的图片'] },
   { v: 26, date: '11月29日', items: ['顶部也显示自己的名字和今天打开了几次'] },
   { v: 25, date: '11月29日', items: ['顶部去掉 Notes 标题，只显示对方名字和在线状态'] },
   { v: 24, date: '11月29日', items: ['顶部标题栏变窄，聊天区域更大', '输入框稍微加大，更好点'] },
@@ -73,6 +74,44 @@ const CHANGES = [
   { v: 13, date: '11月28日', items: ['修复从 iPhone 主屏幕打开进不去的问题'] },
 ];
 const VERSION = CHANGES[0].v;
+
+// Built-in avatars: small original round critters drawn as SVG (no image files, nothing to download).
+const CRITTERS = [
+  { bg: '#ffe3ea', face: '#fffdfb', ears: 'round', inner: '#ffc2cf' },   // little bear
+  { bg: '#e3f1ff', face: '#ffffff', ears: 'long', inner: '#ffd0dc' },    // bunny
+  { bg: '#fff1d6', face: '#f6c98d', ears: 'pointy', inner: '#f2a96a' },  // ginger cat
+  { bg: '#e6f7e9', face: '#fff7e8', ears: 'small', inner: '#ffc9b5' },   // hamster
+  { bg: '#fff6c9', face: '#ffe066', ears: 'tuft', inner: '#ffb703' },    // chick
+  { bg: '#ece6ff', face: '#d9d2f5', ears: 'none', inner: '#b8acef' },    // mochi blob
+  { bg: '#dff6f3', face: '#9fdcc8', ears: 'frog', inner: '#ffffff' },    // frog
+  { bg: '#f3e7dc', face: '#8d6e5a', ears: 'round', inner: '#c9a58c' },   // brown bear
+];
+function critterSvg({ bg, face, ears, inner }) {
+  const earShapes = {
+    round: `<circle cx="17" cy="20" r="7" fill="${face}"/><circle cx="47" cy="20" r="7" fill="${face}"/><circle cx="17" cy="20" r="3.5" fill="${inner}"/><circle cx="47" cy="20" r="3.5" fill="${inner}"/>`,
+    long: `<ellipse cx="23" cy="13" rx="5" ry="13" fill="${face}"/><ellipse cx="41" cy="13" rx="5" ry="13" fill="${face}"/><ellipse cx="23" cy="14" rx="2.4" ry="9" fill="${inner}"/><ellipse cx="41" cy="14" rx="2.4" ry="9" fill="${inner}"/>`,
+    pointy: `<path d="M12 28 L16 9 L28 21 Z" fill="${face}"/><path d="M52 28 L48 9 L36 21 Z" fill="${face}"/><path d="M16 23 L17.5 14 L24 21 Z" fill="${inner}"/><path d="M48 23 L46.5 14 L40 21 Z" fill="${inner}"/>`,
+    small: `<circle cx="18" cy="23" r="5" fill="${face}"/><circle cx="46" cy="23" r="5" fill="${face}"/><circle cx="18" cy="23" r="2.5" fill="${inner}"/><circle cx="46" cy="23" r="2.5" fill="${inner}"/>`,
+    tuft: `<path d="M29 16 q2 -8 4 0 q3 -6 4 1" fill="none" stroke="${inner}" stroke-width="2.2" stroke-linecap="round"/>`,
+    none: '',
+    frog: `<circle cx="22" cy="22" r="7" fill="${face}"/><circle cx="42" cy="22" r="7" fill="${face}"/><circle cx="22" cy="22" r="4" fill="${inner}"/><circle cx="42" cy="22" r="4" fill="${inner}"/>`,
+  };
+  const eyesY = ears === 'frog' ? 22 : 37;
+  const beak = ears === 'tuft' ? `<path d="M29 41 L32 45 L35 41 Z" fill="#ff9f1c"/>` : `<path d="M29.5 42.5 q2.5 2.6 5 0" fill="none" stroke="#3a2e2a" stroke-width="1.6" stroke-linecap="round"/>`;
+  return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="${bg}"/>${earShapes[ears]}`
+    + `<ellipse cx="32" cy="38" rx="21" ry="18" fill="${face}"/>`
+    + `<circle cx="25" cy="${eyesY}" r="2.3" fill="#2b2320"/><circle cx="39" cy="${eyesY}" r="2.3" fill="#2b2320"/>`
+    + `<circle cx="25.7" cy="${eyesY - 0.8}" r=".7" fill="#fff"/><circle cx="39.7" cy="${eyesY - 0.8}" r=".7" fill="#fff"/>`
+    + `<ellipse cx="20" cy="43" rx="3.6" ry="2.2" fill="#ff8fab" opacity=".55"/><ellipse cx="44" cy="43" rx="3.6" ry="2.2" fill="#ff8fab" opacity=".55"/>`
+    + beak + '</svg>';
+}
+const CRITTER_URLS = CRITTERS.map(c => 'data:image/svg+xml,' + encodeURIComponent(critterSvg(c)));
+// An avatar value is 'd:<n>' for a built-in one or a small JPEG data URL for an uploaded one.
+const avatarUrl = (value, fallback) => {
+  if (typeof value === 'string' && value.startsWith('data:image/jpeg;base64,')) return value;
+  const n = Number(String(value || '').slice(2));
+  return CRITTER_URLS[Number.isInteger(n) && CRITTER_URLS[n] ? n : fallback];
+};
 const PIN = 'notes-pin';
 const LOCK_AFTER = 60 * 1000; // away this long = ask for the PIN again
 
@@ -186,6 +225,8 @@ async function start(role, issue, token, encodedKey) {
   const busyIds = new Set();
 
   let names = { a: '', b: '' };
+  let avatars = { a: '', b: '' };
+  const avatarOf = who => avatarUrl(avatars[who], who === 'a' ? 0 : 1);
   let issueBody = '';
   let issueEtag = null;
   let commentCount = -1;
@@ -240,6 +281,9 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function updateHeader() {
+    const peer = $('#peer');
+    if (peer.getAttribute('src') !== avatarOf(other)) peer.src = avatarOf(other);
+    peer.hidden = false;
     const tagline = $('#tagline');
     const presence = presenceText();
     const who = document.createElement('b');
@@ -416,25 +460,31 @@ async function start(role, issue, token, encodedKey) {
     try {
       const config = await decryptJson(key, 'pc1cfg', issueBody.slice(at + CONFIG_MARK.length).trim());
       names = { a: String(config.names?.a || '').slice(0, 30), b: String(config.names?.b || '').slice(0, 30) };
+      avatars = { a: String(config.avatars?.a || ''), b: String(config.avatars?.b || '') };
       updateHeader();
       for (const view of views.values()) view.sig = '';
       render();
     } catch {}
   }
 
-  async function saveNames(next) {
-    const cipher = await encryptJson(key, 'pc1cfg', { names: next });
+  // Shared settings (nicknames, avatars): read the latest, change only what's given, write back.
+  async function saveConfig(patch) {
     const { data } = await api('GET', `${base}/${issue}`);
-    const prefix = (data.body || '').split(CONFIG_MARK)[0].trimEnd();
-    const body = (prefix || 'Encrypted data. Do not edit.') + '\n\n' + CONFIG_MARK + cipher;
+    const [prefix, sealed] = (data.body || '').split(CONFIG_MARK);
+    let config = {};
+    if (sealed) config = await decryptJson(key, 'pc1cfg', sealed.trim()).catch(() => ({}));
+    config = { ...config, ...patch };
+    const body = (prefix.trimEnd() || 'Encrypted data. Do not edit.') + '\n\n' + CONFIG_MARK + await encryptJson(key, 'pc1cfg', config);
     await api('PATCH', `${base}/${issue}`, { body });
     issueBody = body;
     issueEtag = null;
-    names = next;
+    if (patch.names) names = patch.names;
+    if (patch.avatars) avatars = { a: patch.avatars.a || '', b: patch.avatars.b || '' };
     updateHeader();
-    for (const view of views.values()) view.sig = '';
+    for (const view of views.values()) { view.sig = ''; view.avatarSrc = ''; }
     render();
   }
+  const saveNames = next => saveConfig({ names: next });
 
   async function sync() {
     let changed = false;
@@ -897,7 +947,13 @@ async function start(role, issue, token, encodedKey) {
       view.metaSig = metaSig;
       view.meta = buildMeta(m);
     }
-    if (view.li.firstChild !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.wrap, view.meta);
+    if (m.from === other) {
+      // Their avatar sits beside the last bubble of each run, like a messenger app.
+      if (!view.avatar) { view.avatar = new Image(); view.avatar.className = 'avatar'; view.avatar.alt = ''; }
+      const src = avatarOf(other);
+      if (view.avatarSrc !== src) { view.avatarSrc = src; view.avatar.src = src; }
+      if (view.li.firstChild !== view.avatar || view.li.children[1] !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.avatar, view.wrap, view.meta);
+    } else if (view.li.firstChild !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.wrap, view.meta);
   }
 
   function buildBubble(view, m) {
@@ -1384,6 +1440,7 @@ async function start(role, issue, token, encodedKey) {
 
     const hasPin = !!savedPin();
     menu.append(menuItem(hasPin ? '关闭进入密码' : '设置进入密码', () => { closeMenu(); hasPin ? removePin() : setPin(); }));
+    menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, '更新记录'); }));
     menu.append(document.createElement('hr'));
@@ -1399,6 +1456,71 @@ async function start(role, issue, token, encodedKey) {
       menu.append(keys);
     }
     placeMenu(menu, more, true);
+  }
+
+  function openAvatars() {
+    closeMenu();
+    menu = document.createElement('div');
+    menu.className = 'popover settings avatars';
+    menu.style.width = 'min(19rem, calc(100% - 16px))';
+    const grid = document.createElement('div');
+    grid.className = 'avatar-grid';
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = '选一个，或者上传自己的图片。两边都能看到。';
+    const choose = async value => {
+      note.textContent = '保存中…';
+      try {
+        await saveConfig({ avatars: { ...avatars, [role]: value } });
+        closeMenu();
+      } catch {
+        note.textContent = '保存失败，请稍后再试';
+      }
+    };
+    CRITTER_URLS.forEach((url, index) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'pick';
+      button.setAttribute('aria-pressed', String(avatarOf(role) === url));
+      const img = new Image();
+      img.src = url;
+      img.alt = '';
+      button.append(img);
+      button.addEventListener('click', () => choose('d:' + index));
+      grid.append(button);
+    });
+    const upload = document.createElement('button');
+    upload.type = 'button';
+    upload.className = 'pick upload';
+    upload.setAttribute('aria-label', '上传图片');
+    upload.textContent = '＋';
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = 'image/*';
+    file.hidden = true;
+    upload.addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      if (!file.files[0]) return;
+      note.textContent = '处理中…';
+      try { await choose(await squareThumb(file.files[0])); } catch { note.textContent = '这张图片读不了，换一张试试'; }
+    });
+    grid.append(upload, file);
+    menu.append(grid, note);
+    placeMenu(menu, more, true);
+  }
+
+  // Uploaded avatar: centre square, 160 px JPEG (a few KB), stored encrypted with the other settings.
+  async function squareThumb(source) {
+    const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(source));
+    const side = Math.min(bitmap.width, bitmap.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = canvas.height = 160;
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, 160, 160);
+    context.drawImage(bitmap, (bitmap.width - side) / 2, (bitmap.height - side) / 2, side, side, 0, 0, 160, 160);
+    bitmap.close?.();
+    return canvas.toDataURL('image/jpeg', .8);
   }
 
   function openNames() {
