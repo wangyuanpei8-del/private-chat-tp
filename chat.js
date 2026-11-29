@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=23';
+} from './common.js?v=24';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 24, date: '11月29日', items: ['顶部标题栏变窄，聊天区域更大', '输入框稍微加大，更好点'] },
   { v: 23, date: '11月29日', items: ['修复 iPhone 主屏幕 App 底部的空白条（需要删掉图标后重新添加到主屏幕一次）', '更新记录太长时可以滚动查看'] },
   { v: 22, date: '11月29日', items: ['修复 iPhone 上底部输入栏被挤出屏幕的问题'] },
   { v: 21, date: '11月29日', items: ['整体更流畅：打字、发消息、显示时间都更省力', '底部铺满屏幕，输入框调小、更贴合'] },
