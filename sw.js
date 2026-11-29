@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen and
 // open instantly (also offline) from cache. GitHub API calls are never cached.
-const CACHE = 'notes-v36';
-const SHELL = ['./', 'chat.css?v=36', 'chat.js?v=36', 'common.js?v=36', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v37';
+const SHELL = ['./', 'chat.css?v=37', 'chat.js?v=37', 'common.js?v=37', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -10,7 +10,8 @@ self.addEventListener('install', event => {
 self.addEventListener('activate', event => {
   event.waitUntil(
     caches.keys()
-      .then(keys => Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key))))
+      // Only this app's old versions: other pages on the same github.io site keep their caches.
+      .then(keys => Promise.all(keys.filter(key => key.startsWith('notes-v') && key !== CACHE).map(key => caches.delete(key))))
       .then(() => self.clients.claim()),
   );
 });
