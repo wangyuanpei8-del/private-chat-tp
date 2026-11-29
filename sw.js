@@ -1,7 +1,7 @@
-// Minimal service worker: lets the page be installed to the home screen, shows
-// notifications, and opens offline from cache. GitHub API calls are never cached.
-const CACHE = 'notes-v16';
-const SHELL = ['./', 'chat.css?v=16', 'chat.js?v=16', 'common.js?v=16', 'manifest.webmanifest', 'icon-192.png'];
+// Minimal service worker: lets the page be installed to the home screen and
+// open instantly (also offline) from cache. GitHub API calls are never cached.
+const CACHE = 'notes-v17';
+const SHELL = ['./', 'chat.css?v=17', 'chat.js?v=17', 'common.js?v=17', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -36,12 +36,3 @@ self.addEventListener('fetch', event => {
   }));
 });
 
-self.addEventListener('notificationclick', event => {
-  event.notification.close();
-  event.waitUntil(
-    self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(clients => {
-      const open = clients.find(client => client.url.startsWith(self.registration.scope));
-      return open ? open.focus() : self.clients.openWindow('./');
-    }),
-  );
-});

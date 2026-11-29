@@ -1,8 +1,8 @@
 import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
-  repoFromLocation, makeApi, importKey, decrypt, encryptBytes, decryptBytes, encryptJson, decryptJson,
+  repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=16';
+} from './common.js?v=17';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -32,7 +32,8 @@ const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
 const THEME = 'notes-theme';
-const NOTIFY = 'notes-notify';
+const PIN = 'notes-pin';
+const LOCK_AFTER = 60 * 1000; // away this long = ask for the PIN again
 
 function setStatus(text, state) {
   status.textContent = text;
@@ -132,7 +133,6 @@ async function start(role, issue, token, encodedKey) {
   const reactionCache = new Map();
   const deleting = new Set();
   const busyIds = new Set();
-  const notified = new Set();
 
   let names = { a: '', b: '' };
   let issueBody = '';
@@ -149,6 +149,7 @@ async function start(role, issue, token, encodedKey) {
   let replyTo = null;
   let armed = null;
   let pendingCounter = 0;
+  let locked = false;
   let lastActivity = 0;
   let saveTimer;
   let myPresence = null;    // id of my presence comment
@@ -163,7 +164,7 @@ async function start(role, issue, token, encodedKey) {
   const now = () => Date.now() + clockOffset;
   // "Looking at the page": visible, and not blurred since the last interaction.
   let attention = document.hasFocus() || document.visibilityState === 'visible';
-  const focused = () => document.visibilityState === 'visible' && attention;
+  const focused = () => document.visibilityState === 'visible' && attention && !locked;
   const atBottom = () => panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
   const nameOf = who => names[who] || (who === role ? '我' : '对方');
   const jump = $('#jump');
@@ -180,7 +181,7 @@ async function start(role, issue, token, encodedKey) {
   function updateHeader() {
     const tagline = $('#tagline');
     const presence = presenceText();
-    tagline.textContent = presence ? `${nameOf(other)} · ${presence}` : `和 ${nameOf(other)} 的对话 · 端到端加密`;
+    tagline.textContent = presence ? `${nameOf(other)} · ${presence}` : nameOf(other);
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
   }
@@ -496,7 +497,7 @@ async function start(role, issue, token, encodedKey) {
         ids: parts.map(p => p.id),
         from: head.meta.f,
         sentAt: head.created,
-        readAt: head.meta.r > 1 ? head.meta.r : head.meta.r === 1 ? head.updated : null,
+        readAt: head.meta.r || null,
         expiresAt: expires,
         complete,
         stale: !complete && now() - head.created > 10 * MINUTE,
@@ -512,8 +513,6 @@ async function start(role, issue, token, encodedKey) {
       message.reactions = head.meta.x ? await openReactions(head.meta.x) : {};
       messages.set(groupKey, message);
 
-      if (!firstLoad && message.from === other && !notified.has(groupKey) && complete) notifyNew();
-      notified.add(groupKey);
     }
     for (const groupKey of [...messages.keys()]) if (!seen.has(groupKey)) messages.delete(groupKey);
     for (const message of messages.values()) lastActivity = Math.max(lastActivity, message.sentAt || 0, message.readAt || 0);
@@ -523,7 +522,6 @@ async function start(role, issue, token, encodedKey) {
 
   async function openPayload(meta, cipher) {
     try {
-      if (meta.k !== 'j') return { text: await decrypt(key, meta.f, cipher) };
       const { header, data } = unpackPayload(await decryptBytes(key, 'pc1|' + meta.f, cipher));
       const payload = { text: typeof header.text === 'string' ? header.text : '', reply: header.reply || null };
       if (header.img && data.length) payload.img = { blob: new Blob([data], { type: header.img.type || 'image/jpeg' }), w: header.img.w, h: header.img.h };
@@ -587,7 +585,6 @@ async function start(role, issue, token, encodedKey) {
       if (next[role] === emoji) delete next[role];
       else next[role] = emoji;
       const meta = { ...parsed.meta };
-      if (meta.r === 1) meta.r = Date.parse(fresh.updated_at); // keep the legacy read time before editing
       if (Object.keys(next).length) meta.x = await encryptJson(key, 'pc1x', next);
       else delete meta.x;
       const { data } = await api('PATCH', `${base}/comments/${headId}`, { body: formatBody(meta, parsed.cipher) });
@@ -675,7 +672,6 @@ async function start(role, issue, token, encodedKey) {
       const view = views.get(p.key);
       if (view) { views.delete(p.key); views.set(realKey, view); view.sig = ''; }
       messages.set(realKey, { key: realKey, payload: p.payload });
-      notified.add(realKey);
       await rebuild();
       render();
     } catch (error) {
@@ -1301,12 +1297,6 @@ async function start(role, issue, token, encodedKey) {
     document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#eef1f7' : '#0c1329';
   }
 
-  // Notifications: the browser permission can't be revoked from a page, so we keep our own on/off switch.
-  const notifyEnabled = () => {
-    try { return localStorage.getItem(NOTIFY) === 'on'; } catch { return false; }
-  };
-  const setNotify = on => { try { localStorage.setItem(NOTIFY, on ? 'on' : 'off'); } catch {} };
-
   function openSettings() {
     if (menu?.classList.contains('settings')) return closeMenu();
     closeMenu();
@@ -1318,45 +1308,21 @@ async function start(role, issue, token, encodedKey) {
     const light = currentTheme() === 'light';
     menu.append(menuItem(light ? '切换到深色' : '切换到浅色', () => { setTheme(light ? 'dark' : 'light'); closeMenu(); openSettings(); }));
 
-    if ('Notification' in window) {
-      if (Notification.permission === 'granted' && notifyEnabled()) {
-        menu.append(menuItem('关闭新消息通知', () => { setNotify(false); closeMenu(); openSettings(); }));
-        const note = document.createElement('p');
-        note.className = 'note';
-        note.textContent = '通知已开启（网页在后台运行时有效）';
-        menu.append(note);
-      } else if (Notification.permission !== 'denied') {
-        menu.append(menuItem('开启新消息通知', async () => {
-          const result = Notification.permission === 'granted' ? 'granted' : await Notification.requestPermission().catch(() => 'denied');
-          if (result === 'granted') {
-            setNotify(true);
-            closeMenu();
-            openSettings();
-          } else {
-            closeMenu();
-            showError('没有开启通知。可以在浏览器设置里允许本网站通知。');
-          }
-        }));
-      } else {
-        const note = document.createElement('p');
-        note.className = 'note';
-        note.textContent = '通知被浏览器拦截了，可在浏览器设置里允许';
-        menu.append(note);
-      }
-    } else {
-      const note = document.createElement('p');
-      note.className = 'note';
-      note.textContent = 'iPhone 需要先「添加到主屏幕」，再从主屏幕打开才能开启通知';
-      menu.append(note);
-    }
-
+    const hasPin = !!savedPin();
+    menu.append(menuItem(hasPin ? '关闭进入密码' : '设置进入密码', () => { closeMenu(); hasPin ? removePin() : setPin(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
     menu.append(document.createElement('hr'));
-    menu.append(menuItem('在这台设备上退出', () => {
-      try { localStorage.removeItem(SAVED_LINK); } catch {}
-      cacheDelete(cacheKey).catch(() => {});
-      location.replace(location.pathname + location.search);
-    }, true));
+    menu.append(menuItem('在这台设备上退出', signOut, true));
+    const info = document.createElement('p');
+    info.className = 'note';
+    info.textContent = '端到端加密：消息在手机上加密后才上传，只有你们两人的设备能解开。';
+    menu.append(info);
+    if (!matchMedia('(pointer: coarse)').matches) {
+      const keys = document.createElement('p');
+      keys.className = 'note';
+      keys.textContent = 'Enter 发送 · Shift+Enter 换行 · 右键消息：回复、回应、撤回';
+      menu.append(keys);
+    }
     placeMenu(menu, more, true);
   }
 
@@ -1405,14 +1371,135 @@ async function start(role, issue, token, encodedKey) {
   more.hidden = false;
   more.addEventListener('click', openSettings);
 
-  // ---------- notifications ----------
+  // ---------- PIN lock (this device only) ----------
 
-  function notifyNew() {
-    if (!('Notification' in window) || Notification.permission !== 'granted' || !notifyEnabled() || focused()) return;
-    const options = { body: `${nameOf(other)} 发来一条新消息`, tag: 'notes-new', renotify: true, icon: 'icon-192.png', badge: 'icon-192.png' };
-    navigator.serviceWorker?.ready
-      .then(registration => registration.showNotification(APP_TITLE, options))
-      .catch(() => { try { new Notification(APP_TITLE, options); } catch {} });
+  function signOut() {
+    try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); } catch {}
+    cacheDelete(cacheKey).catch(() => {});
+    location.replace(location.pathname + location.search);
+  }
+
+  const savedPin = () => {
+    try { return JSON.parse(localStorage.getItem(PIN) || 'null'); } catch { return null; }
+  };
+
+  async function hashPin(pin, salt) {
+    const material = await crypto.subtle.importKey('raw', new TextEncoder().encode(pin), 'PBKDF2', false, ['deriveBits']);
+    const bits = await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 150000 }, material, 256);
+    return toBase64(new Uint8Array(bits));
+  }
+
+  let pad = null;
+  function closePad() {
+    pad?.remove();
+    pad = null;
+  }
+
+  // A 4-digit keypad over the whole chat. onDone(pin) returns true to close, or a message to show and retry.
+  function showPad(title, onDone, { forgot = false, cancel = false } = {}) {
+    closePad();
+    const me = pad = document.createElement('div');
+    pad.id = 'lock';
+    const heading = document.createElement('p');
+    heading.className = 'lock-title';
+    heading.textContent = title;
+    const dots = document.createElement('div');
+    dots.className = 'lock-dots';
+    for (let i = 0; i < 4; i++) dots.append(document.createElement('i'));
+    const keys = document.createElement('div');
+    keys.className = 'lock-keys';
+    let entry = '';
+    let busy = false;
+    const show = () => [...dots.children].forEach((dot, i) => dot.classList.toggle('on', i < entry.length));
+    me.press = async key => {
+      if (busy) return;
+      if (key === 'del') entry = entry.slice(0, -1);
+      else if (/^\d$/.test(key) && entry.length < 4) entry += key;
+      show();
+      if (entry.length < 4) return;
+      busy = true;
+      const result = await onDone(entry);
+      busy = false;
+      if (result === true) { if (pad === me) closePad(); return; }
+      entry = '';
+      show();
+      if (typeof result === 'string') heading.textContent = result;
+      dots.classList.remove('shake');
+      void dots.offsetWidth;
+      dots.classList.add('shake');
+    };
+    for (const key of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', 'del']) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'key';
+      if (!key) { button.disabled = true; button.style.visibility = 'hidden'; }
+      button.textContent = key === 'del' ? '⌫' : key;
+      if (key === 'del') button.setAttribute('aria-label', '删除');
+      button.addEventListener('click', () => me.press(key));
+      keys.append(button);
+    }
+    pad.append(heading, dots, keys);
+    if (forgot || cancel) {
+      const link = document.createElement('button');
+      link.type = 'button';
+      link.className = 'link';
+      link.textContent = cancel ? '取消' : '忘记密码';
+      link.addEventListener('click', () => {
+        if (cancel) return closePad();
+        if (link.dataset.armed) return signOut();
+        link.dataset.armed = '1';
+        link.textContent = '再点一次：退出这台设备，之后需要重新粘贴链接';
+      });
+      pad.append(link);
+    }
+    $('#app').append(pad);
+  }
+
+  document.addEventListener('keydown', event => {
+    if (!pad) return;
+    if (/^\d$/.test(event.key)) pad.press(event.key);
+    else if (event.key === 'Backspace') pad.press('del');
+    else if (event.key === 'Escape' && !locked) closePad();
+    else return;
+    event.preventDefault();
+    event.stopPropagation();
+  }, true);
+
+  function lock() {
+    const pin = savedPin();
+    if (!pin || locked) return;
+    locked = true;
+    closeMenu();
+    $('#viewer')?.remove();
+    draft.blur();
+    showPad('输入密码', async entry => {
+      if (await hashPin(entry, fromBase64(pin.s)) !== pin.h) return '密码不对，再试一次';
+      locked = false;
+      onAttention();
+      return true;
+    }, { forgot: true });
+  }
+
+  function setPin(title = '设置 4 位进入密码') {
+    showPad(title, first => {
+      showPad('再输入一次', async second => {
+        if (second !== first) { setPin('两次不一样，请重新设置'); return true; }
+        const salt = crypto.getRandomValues(new Uint8Array(16));
+        try { localStorage.setItem(PIN, JSON.stringify({ s: toBase64(salt), h: await hashPin(second, salt) })); } catch {}
+        return true;
+      }, { cancel: true });
+      return true;
+    }, { cancel: true });
+  }
+
+  function removePin() {
+    const pin = savedPin();
+    if (!pin) return;
+    showPad('输入当前密码', async entry => {
+      if (await hashPin(entry, fromBase64(pin.s)) !== pin.h) return '密码不对，再试一次';
+      try { localStorage.removeItem(PIN); } catch {}
+      return true;
+    }, { cancel: true });
   }
 
   // ---------- composer ----------
@@ -1458,6 +1545,7 @@ async function start(role, issue, token, encodedKey) {
   window.addEventListener('blur', () => { attention = false; onAttention(); });
   document.addEventListener('visibilitychange', () => {
     attention = document.visibilityState === 'visible';
+    if (attention && hiddenSince && Date.now() - hiddenSince >= LOCK_AFTER) lock();
     onAttention();
     if (document.visibilityState === 'visible') {
       beat(hiddenSince && Date.now() - hiddenSince >= NEW_OPEN_AFTER);
@@ -1477,6 +1565,7 @@ async function start(role, issue, token, encodedKey) {
   updateHeader();
   form.hidden = false;
   setStatus('正在连接', 'warn');
+  lock();
   if (await loadCache()) {
     render();
     scrollToBottom();
