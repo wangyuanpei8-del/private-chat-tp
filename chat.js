@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=32';
+} from './common.js?v=33';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 33, date: '11月30日', items: ['图片预览不再卡：先缩小再显示，三个按钮点了马上有反应'] },
   { v: 32, date: '11月30日', items: ['发图片前先预览，可以点“镜像”左右翻转；前置摄像头自拍会自动镜像'] },
   { v: 31, date: '11月29日', items: ['同步更省流量：有消息被删除时只核对编号，不再重新下载整个聊天', '图片压得更小，发送和加载都更快'] },
   { v: 30, date: '11月29日', items: ['修好上一版导致的“一直未读”和连接很慢：不再反复下载整个聊天记录', '已读标记先发，对方看到后更快显示已读'] },
@@ -900,12 +901,13 @@ async function start(role, issue, token, encodedKey) {
     showError('');
     let mirror = await isSelfie(file);
     if (!preview) return queueImage(file, mirror);
-    const url = URL.createObjectURL(file);
+    // The sheet opens at once; the picture shown is the small, already-compressed copy:
+    // a full-size camera photo (tens of megapixels) is too heavy for the phone to draw smoothly.
     $('#preview')?.remove();
     const sheet = document.createElement('div');
     sheet.id = 'preview';
+    sheet.dataset.busy = 'true';
     const img = new Image();
-    img.src = url;
     img.alt = '';
     const bar = document.createElement('div');
     const button = (label, className, onClick) => {
@@ -916,17 +918,35 @@ async function start(role, issue, token, encodedKey) {
       b.addEventListener('click', onClick);
       return b;
     };
+    let small = null, url = '', closed = false;
     const flip = button('镜像', 'flip', () => { mirror = !mirror; show(); });
     const show = () => { img.style.transform = mirror ? 'scaleX(-1)' : ''; flip.setAttribute('aria-pressed', String(mirror)); };
-    const close = () => { sheet.remove(); URL.revokeObjectURL(url); };
-    bar.append(
-      button('取消', 'cancel', close),
-      flip,
-      button('发送', 'send', () => { close(); queueImage(file, mirror); }),
-    );
+    const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); };
+    const send = button('发送', 'send', async () => {
+      if (!small) return;
+      const picked = small, flipped = mirror;
+      close();
+      try {
+        queue({ text: '', img: flipped ? await compress(picked.blob, true) : picked, reply: takeReply() });
+      } catch {
+        showError('这张图片无法处理，换一张试试');
+      }
+    });
+    bar.append(button('取消', 'cancel', close), flip, send);
     show();
     sheet.append(img, bar);
     document.body.append(sheet);
+    try {
+      small = await compress(file);
+    } catch {
+      close();
+      showError('这张图片无法处理，换一张试试');
+      return;
+    }
+    if (closed) return;
+    url = URL.createObjectURL(small.blob);
+    img.src = url;
+    delete sheet.dataset.busy;
   }
 
   async function queueImage(file, mirror) {
