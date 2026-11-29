@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=18';
+} from './common.js?v=19';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -21,12 +21,17 @@ const more = $('#more');
 // Keep the app exactly over the visible area (also while the iPhone keyboard is up), so the page never slides.
 if (window.visualViewport) {
   const root = document.documentElement.style;
+  let frame = 0, height = -1, top = -1;
   const fit = () => {
-    root.setProperty('--app-height', visualViewport.height + 'px');
-    root.setProperty('--app-top', visualViewport.offsetTop + 'px');
+    frame = 0;
+    const h = Math.round(visualViewport.height), t = Math.max(0, Math.round(visualViewport.offsetTop));
+    if (h !== height) root.setProperty('--app-height', (height = h) + 'px');
+    if (t !== top) root.setProperty('--app-top', (top = t) + 'px');
   };
-  visualViewport.addEventListener('resize', fit);
-  visualViewport.addEventListener('scroll', fit);
+  // At most once per frame: the keyboard animation fires many events.
+  const queueFit = () => { frame ||= requestAnimationFrame(fit); };
+  visualViewport.addEventListener('resize', queueFit);
+  visualViewport.addEventListener('scroll', queueFit);
   fit();
 }
 
@@ -44,6 +49,18 @@ const IMAGE_BUDGET = 200 * 1024; // bytes after compression (~5 comments)
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
 const THEME = 'notes-theme';
+const SEEN_VERSION = 'notes-version';
+// Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
+const CHANGES = [
+  { v: 19, date: '11月29日', items: ['点输入框、弹出键盘时更顺滑，聊天内容不再乱跳', '新增更新公告，以后每次更新都能在 ⋯ → 更新记录 里看到'] },
+  { v: 18, date: '11月29日', items: ['页面固定，只有聊天内容可以滑动', '有新版本时自动切换，不用再开两次', '修复网络慢时图片可能一直显示不完整的问题'] },
+  { v: 17, date: '11月29日', items: ['可以设置 4 位进入密码（⋯ → 设置进入密码）', '去掉了消息通知', '标题下方更简洁，加密说明移到 ⋯ 菜单', '底部输入栏贴合屏幕，输入框更大'] },
+  { v: 16, date: '11月29日', items: ['千禧复古新外观'] },
+  { v: 15, date: '11月29日', items: ['显示对方最后在线时间和今天打开了几次'] },
+  { v: 14, date: '11月28日', items: ['聊天页面不会再被误触放大，图片可以单独双指放大', '去掉了表情按钮'] },
+  { v: 13, date: '11月28日', items: ['修复从 iPhone 主屏幕打开进不去的问题'] },
+];
+const VERSION = CHANGES[0].v;
 const PIN = 'notes-pin';
 const LOCK_AFTER = 60 * 1000; // away this long = ask for the PIN again
 
@@ -193,6 +210,16 @@ async function start(role, issue, token, encodedKey) {
   let pinned = true; // user is at (or near) the bottom
   const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; pinned = true; jump.hidden = true; };
   panel.addEventListener('scroll', () => { pinned = atBottom(); if (pinned) jump.hidden = true; }, { passive: true });
+  // When the keyboard opens the conversation gets shorter: keep the latest messages in view
+  // (or the same spot, if scrolled up) instead of leaving them behind the keyboard.
+  let panelHeight = panel.clientHeight;
+  new ResizeObserver(() => {
+    const next = panel.clientHeight;
+    if (next === panelHeight) return;
+    if (pinned) panel.scrollTop = panel.scrollHeight;
+    else panel.scrollTop += panelHeight - next;
+    panelHeight = next;
+  }).observe(panel);
   jump.addEventListener('click', scrollToBottom);
 
   function learnClock(isoTime, startedAt) {
@@ -1336,6 +1363,7 @@ async function start(role, issue, token, encodedKey) {
     const hasPin = !!savedPin();
     menu.append(menuItem(hasPin ? '关闭进入密码' : '设置进入密码', () => { closeMenu(); hasPin ? removePin() : setPin(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
+    menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, '更新记录'); }));
     menu.append(document.createElement('hr'));
     menu.append(menuItem('在这台设备上退出', signOut, true));
     const info = document.createElement('p');
@@ -1500,6 +1528,7 @@ async function start(role, issue, token, encodedKey) {
     showPad('输入密码', async entry => {
       if (await hashPin(entry, fromBase64(pin.s)) !== pin.h) return '密码不对，再试一次';
       locked = false;
+      setTimeout(announceUpdate, 250);
       onAttention();
       return true;
     }, { forgot: true });
@@ -1598,4 +1627,51 @@ async function start(role, issue, token, encodedKey) {
   await poll();
   scrollToBottom();
   beat(document.visibilityState === 'visible');
+  announceUpdate();
+
+  // ---------- update notes ----------
+
+  function announceUpdate() {
+    if (locked) return; // after the PIN
+    let seen;
+    try { seen = Number(localStorage.getItem(SEEN_VERSION)) || VERSION - 1; } catch { return; }
+    if (seen >= VERSION) return;
+    try { localStorage.setItem(SEEN_VERSION, String(VERSION)); } catch {}
+    showChanges(CHANGES.filter(change => change.v > seen), '更新公告');
+  }
+
+  function showChanges(list, title) {
+    $('#changes')?.remove();
+    const overlay = document.createElement('div');
+    overlay.id = 'changes';
+    const card = document.createElement('div');
+    card.className = 'card';
+    card.setAttribute('role', 'dialog');
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    card.append(heading);
+    const body = document.createElement('div');
+    body.className = 'card-body';
+    for (const change of list) {
+      const date = document.createElement('p');
+      date.className = 'date';
+      date.textContent = change.date;
+      const items = document.createElement('ul');
+      for (const text of change.items) {
+        const item = document.createElement('li');
+        item.textContent = text;
+        items.append(item);
+      }
+      body.append(date, items);
+    }
+    const ok = document.createElement('button');
+    ok.type = 'button';
+    ok.textContent = '知道了';
+    const close = () => overlay.remove();
+    ok.addEventListener('click', close);
+    overlay.addEventListener('click', event => { if (event.target === overlay) close(); });
+    card.append(body, ok);
+    overlay.append(card);
+    $('#app').append(overlay);
+  }
 }
