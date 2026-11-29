@@ -2,12 +2,14 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=36';
+} from './common.js?v=37';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
 const form = $('#composer');
 const draft = $('#draft');
+const DRAFT_KEY = 'notes-draft';
+let busy = () => false; // set by start(): true while messages are being sent
 const sendButton = $('#send');
 const errorBox = $('#error');
 const panel = $('#conversation');
@@ -57,6 +59,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 37, date: '11月30日', items: ['收消息更快：新消息一到就显示，不再陪着房间状态一起等', '弱网下文字不会重复发送，发送中和发送后始终是同一个气泡', '自动更新会等消息发完再切换，正在打的字会保留'] },
   { v: 36, date: '11月30日', items: ['图片秒出：对方先看到模糊的小图，清晰版到了自动替换', '发图更快：图片分段两段同时上传', '网络抖动后恢复更快：页面开着时最多 5 秒就重试，网络恢复立刻同步'] },
   { v: 35, date: '11月30日', items: ['修好手机上点“镜像”后按钮没反应：翻转后的图片不会再挡住按钮'] },
   { v: 34, date: '11月30日', items: ['修好选图片后预览卡住：照片先读进内存再处理，大图处理更快', '预览还在处理时也可以直接点发送'] },
@@ -166,11 +169,16 @@ if (!window.isSecureContext || !crypto.subtle) {
   if ('serviceWorker' in navigator) {
     // A new version takes over in the background; switch to it at once (unless something is being typed).
     const hadController = !!navigator.serviceWorker.controller;
+    // Waits until nothing is being sent and no photo preview is open; a half-typed message is kept across the reload.
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) return;
-      const reload = () => location.reload();
-      if (!draft.value.trim()) reload();
-      else document.addEventListener('visibilitychange', reload, { once: true });
+      const tryReload = () => {
+        if (busy() || $('#preview')) return setTimeout(tryReload, 1500);
+        try { sessionStorage.setItem(DRAFT_KEY, draft.value); } catch {}
+        location.reload();
+      };
+      if (!draft.value.trim()) tryReload();
+      else document.addEventListener('visibilitychange', tryReload, { once: true });
     });
     navigator.serviceWorker.register('sw.js').then(registration => registration.update()).catch(() => {});
   }
@@ -457,6 +465,23 @@ async function start(role, issue, token, encodedKey) {
   }
 
   // The issue itself: comment count (to notice deletions) and the encrypted nicknames.
+  // Room state (comment count for deletions, nicknames, avatars) in the background, never blocking new messages:
+  // every 5 s while chatting, less often otherwise.
+  let roomBusy = false, lastRoom = 0, countMismatch = 0;
+  function checkRoom() {
+    const every = now() - lastActivity < MINUTE ? 5000 : 10000;
+    if (roomBusy || now() - lastRoom < every) return;
+    roomBusy = true;
+    lastRoom = now();
+    fetchIssue()
+      .then(() => {
+        countMismatch = commentCount >= 0 && commentCount !== comments.size ? countMismatch + 1 : 0;
+        if (countMismatch === 1) lastRoom = 0; // confirm on the very next round (a recall shows up within seconds)
+      })
+      .catch(() => {})
+      .finally(() => { roomBusy = false; });
+  }
+
   async function fetchIssue() {
     const result = await api('GET', `${base}/${issue}`, null, issueEtag ? { 'If-None-Match': issueEtag } : {}, 8000);
     if (result.status === 304) return;
@@ -508,8 +533,9 @@ async function start(role, issue, token, encodedKey) {
       needFull = false;
       changed = true;
     } else {
-      // Both requests at once: on a slow connection this halves the time to notice a change.
-      [changed] = await Promise.all([fetchSince(), fetchIssue()]);
+      // Only the new-messages request is on the path to the screen; the room check runs beside it.
+      checkRoom();
+      changed = await fetchSince();
     }
     if (changed || firstLoad) {
       await rebuild();
@@ -521,9 +547,13 @@ async function start(role, issue, token, encodedKey) {
       await fetchFull();
       needFull = false;
       more = true;
-    } else if (commentCount >= 0 && commentCount !== comments.size) {
-      more = await reconcile().catch(() => false);
-      if (commentCount !== comments.size) { await fetchFull(); more = true; }
+    } else if (countMismatch >= 2) {
+      // Seen on two room checks in a row, so not just one request overtaking the other.
+      countMismatch = 0;
+      more = await reconcile().then(
+        found => { commentCount = comments.size; return found; }, // the id list is the server's truth
+        async () => { await fetchFull(); return true; },
+      );
     } else more = await fetchMissing();
     if (more) await rebuild();
     if (changed || more || firstLoad || !myOpensLoaded) await readPresence().catch(() => {});
@@ -863,7 +893,8 @@ async function start(role, issue, token, encodedKey) {
       // An image's pieces go up two at a time (about twice as fast on a slow link); p.posted is indexed by piece.
       const todo = [...Array(total).keys()].filter(index => !p.posted[index]);
       const upload1 = async index => {
-        const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j' };
+        // Every message carries its id (g), text too: a retry after a lost reply is recognised as the same message.
+        const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j', g: p.g };
         if (index === 0 && p.thumb) meta.t = p.thumb;
         const startedAt = Date.now();
         const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) }, {}, total > 1 ? 90000 : 30000);
@@ -879,7 +910,7 @@ async function start(role, issue, token, encodedKey) {
       for (const raw of p.posted) if (raw) store(raw);
       commentCount = comments.size;
       issueEtag = null;
-      const realKey = total > 1 ? 'g' + p.g : 'c' + p.posted[0].id;
+      const realKey = 'g' + p.g;
       const view = views.get(p.key);
       if (view) { views.delete(p.key); views.set(realKey, view); view.sig = ''; }
       messages.set(realKey, { key: realKey, payload: p.payload });
@@ -1993,6 +2024,12 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   draft.addEventListener('input', resize);
+  busy = () => [...pending.values()].some(p => p.state === 'sending');
+  try { // a message being typed when the page switched to a new version
+    const kept = sessionStorage.getItem(DRAFT_KEY);
+    sessionStorage.removeItem(DRAFT_KEY);
+    if (kept) { draft.value = kept; resize(); }
+  } catch {}
 
   // ---------- attention ----------
 
