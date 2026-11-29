@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=19';
+} from './common.js?v=20';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -52,6 +52,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 20, date: '11月29日', items: ['发送后输入框和键盘保持打开，可以连续发送', '点一下聊天内容，键盘就会收起'] },
   { v: 19, date: '11月29日', items: ['点输入框、弹出键盘时更顺滑，聊天内容不再乱跳', '新增更新公告，以后每次更新都能在 ⋯ → 更新记录 里看到'] },
   { v: 18, date: '11月29日', items: ['页面固定，只有聊天内容可以滑动', '有新版本时自动切换，不用再开两次', '修复网络慢时图片可能一直显示不完整的问题'] },
   { v: 17, date: '11月29日', items: ['可以设置 4 位进入密码（⋯ → 设置进入密码）', '去掉了消息通知', '标题下方更简洁，加密说明移到 ⋯ 菜单', '底部输入栏贴合屏幕，输入框更大'] },
@@ -1578,6 +1579,20 @@ async function start(role, issue, token, encodedKey) {
   });
 
   form.addEventListener('submit', event => { event.preventDefault(); sendText(); });
+  // Like a messenger app: sending keeps the keyboard up for the next message,
+  // tapping or scrolling the conversation puts it away.
+  const send = $('#send');
+  const typing = () => document.activeElement === draft;
+  send.addEventListener('mousedown', event => { if (typing()) event.preventDefault(); });
+  send.addEventListener('touchend', event => {
+    if (!typing()) return;
+    event.preventDefault(); // no blur, no synthetic click
+    const touch = event.changedTouches[0];
+    const box = send.getBoundingClientRect();
+    if (touch.clientX >= box.left && touch.clientX <= box.right && touch.clientY >= box.top && touch.clientY <= box.bottom) sendText();
+  });
+  panel.addEventListener('touchstart', () => { if (typing()) draft.blur(); }, { passive: true });
+  panel.addEventListener('mousedown', () => { if (typing() && matchMedia('(pointer: coarse)').matches) draft.blur(); });
   draft.addEventListener('keydown', event => {
     if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault();
