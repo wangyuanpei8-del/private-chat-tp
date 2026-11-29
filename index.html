@@ -14,14 +14,14 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=16">
+  <link rel="stylesheet" href="chat.css?v=17">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=16"></script>
+  <script type="module" src="chat.js?v=17"></script>
 </head>
 <body>
   <main id="app">
@@ -60,7 +60,6 @@
       <label class="visually-hidden" for="draft">消息</label>
       <textarea id="draft" rows="1" maxlength="4000" placeholder="发送消息…" autocomplete="off" spellcheck="false" enterkeyhint="send"></textarea>
       <button id="send" type="submit">发送</button>
-      <p id="hint"><span id="keys">Enter 发送 · Shift+Enter 换行 · 右键消息：回复、回应、撤回</span></p>
       <p id="error" role="alert" hidden></p>
     </form>
   </main>

@@ -1,7 +1,7 @@
 // Shared by the chat page and the setup page.
 
-export const API = 'https://api.github.com';
-export const PREFIX = 'pc1 ';
+const API = 'https://api.github.com';
+const PREFIX = 'pc1 ';
 export const HOUR = 60 * 60 * 1000;
 export const READ_TTL = 3 * HOUR;   // after the other person has seen it
 export const UNREAD_TTL = 24 * HOUR; // after sending, if never seen
@@ -83,8 +83,6 @@ export async function decryptBytes(key, label, cipher) {
   return new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: bytes.slice(0, 12), additionalData: aad(label) }, key, bytes.slice(12)));
 }
 
-export const encrypt = (key, from, text) => encryptBytes(key, 'pc1|' + from, encoder.encode(text));
-export const decrypt = async (key, from, cipher) => decoder.decode(await decryptBytes(key, 'pc1|' + from, cipher));
 export const encryptJson = (key, label, value) => encryptBytes(key, label, encoder.encode(JSON.stringify(value)));
 export const decryptJson = async (key, label, cipher) => JSON.parse(decoder.decode(await decryptBytes(key, label, cipher)));
 
@@ -128,11 +126,9 @@ export function parseBody(body) {
   }
 }
 
-// When a comment disappears, in server time (ms). meta.r is the read time in ms;
-// older messages used r: 1 and the comment's updated_at as the read time.
+// When a comment disappears, in server time (ms). meta.r is the read time in ms.
 export function expiresAt(comment, meta) {
-  if (meta.r > 1) return meta.r + READ_TTL;
-  if (meta.r === 1) return Date.parse(comment.updated_at) + READ_TTL;
+  if (meta.r) return meta.r + READ_TTL;
   return Date.parse(comment.created_at) + UNREAD_TTL;
 }
 

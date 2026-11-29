@@ -1,6 +1,6 @@
 # Deletes expired chat messages even when nobody has the page open.
 # Read messages: 3 hours after being seen. Unread messages: 24 hours after sending.
-# Same rule as expiresAt() in common.js (meta.r = read time in ms; r: 1 = legacy, use updated_at).
+# Same rule as expiresAt() in common.js (meta.r = read time in ms).
 name: cleanup
 
 on:
@@ -31,8 +31,7 @@ jobs:
             | select(.body | startswith("pc1 "))
             | (try (.body | split("\n")[0] | ltrimstr("pc1 ") | fromjson) catch {}) as $meta
             | ($meta.r // 0) as $r
-            | (if $r > 1 then ($r / 1000) + 10800
-               elif $r == 1 then (.updated_at | fromdateiso8601) + 10800
+            | (if $r > 0 then ($r / 1000) + 10800
                else (.created_at | fromdateiso8601) + 86400 end) as $expires
             | select($expires <= now)
             | .id')
