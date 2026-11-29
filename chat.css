@@ -82,6 +82,7 @@ main {
   margin: auto;
   display: grid;
   grid-template-rows: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   background: var(--panel);
   border-inline: 1px solid var(--line);
   overflow: hidden;
@@ -134,11 +135,15 @@ header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .msg { display: grid; justify-items: start; gap: .25rem; touch-action: pan-y; transition: transform .2s ease; position: relative; }
 .msg[data-mine="true"] { justify-items: end; }
-/* Their messages: avatar column on the left, shown beside the last bubble of a run. */
+/* Avatar column on the outer side, shown beside the first bubble of a run. */
 .msg[data-mine="false"] { grid-template-columns: 2.1rem minmax(0, 1fr); column-gap: .45rem; }
-.msg[data-mine="false"] > .avatar { grid-row: 1; align-self: end; }
+.msg[data-mine="true"] { grid-template-columns: minmax(0, 1fr) 2.1rem; column-gap: .45rem; }
+.msg > .avatar { grid-row: 1; align-self: start; }
+.msg[data-mine="false"] > .avatar { grid-column: 1; }
+.msg[data-mine="true"] > .avatar { grid-column: 2; }
 .msg[data-mine="false"] > .bubble-wrap, .msg[data-mine="false"] > .meta { grid-column: 2; }
-.msg.grouped > .avatar { visibility: hidden; }
+.msg[data-mine="true"] > .bubble-wrap, .msg[data-mine="true"] > .meta { grid-column: 1; }
+.msg.follow > .avatar { visibility: hidden; }
 .avatar { width: 2.1rem; height: 2.1rem; border-radius: 50%; object-fit: cover; background: var(--raised); box-shadow: 0 0 0 1px var(--line), 0 2px 5px rgb(0 0 0 / .2); }
 header > .avatar { flex: none; width: 2.2rem; height: 2.2rem; }
 .msg.swiping { transition: none; }

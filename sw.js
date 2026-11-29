@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen and
 // open instantly (also offline) from cache. GitHub API calls are never cached.
-const CACHE = 'notes-v27';
-const SHELL = ['./', 'chat.css?v=27', 'chat.js?v=27', 'common.js?v=27', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v28';
+const SHELL = ['./', 'chat.css?v=28', 'chat.js?v=28', 'common.js?v=28', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
