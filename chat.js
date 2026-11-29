@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=33';
+} from './common.js?v=34';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -57,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 34, date: '11月30日', items: ['修好选图片后预览卡住：照片先读进内存再处理，大图处理更快', '预览还在处理时也可以直接点发送'] },
   { v: 33, date: '11月30日', items: ['图片预览不再卡：先缩小再显示，三个按钮点了马上有反应'] },
   { v: 32, date: '11月30日', items: ['发图片前先预览，可以点“镜像”左右翻转；前置摄像头自拍会自动镜像'] },
   { v: 31, date: '11月29日', items: ['同步更省流量：有消息被删除时只核对编号，不再重新下载整个聊天', '图片压得更小，发送和加载都更快'] },
@@ -918,15 +919,18 @@ async function start(role, issue, token, encodedKey) {
       b.addEventListener('click', onClick);
       return b;
     };
-    let small = null, url = '', closed = false;
+    let ready = null, url = '', closed = false;
     const flip = button('镜像', 'flip', () => { mirror = !mirror; show(); });
     const show = () => { img.style.transform = mirror ? 'scaleX(-1)' : ''; flip.setAttribute('aria-pressed', String(mirror)); };
     const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); };
+    // Shrinking starts right away; the preview shows the small copy, never the full-size photo.
+    const small = compress(file);
     const send = button('发送', 'send', async () => {
-      if (!small) return;
-      const picked = small, flipped = mirror;
-      close();
+      const flipped = mirror;
+      sheet.remove(); // feels instant; the work below finishes in the background
       try {
+        const picked = await small;
+        if (url) URL.revokeObjectURL(url);
         queue({ text: '', img: flipped ? await compress(picked.blob, true) : picked, reply: takeReply() });
       } catch {
         showError('这张图片无法处理，换一张试试');
@@ -937,14 +941,13 @@ async function start(role, issue, token, encodedKey) {
     sheet.append(img, bar);
     document.body.append(sheet);
     try {
-      small = await compress(file);
+      ready = await small;
     } catch {
-      close();
-      showError('这张图片无法处理，换一张试试');
+      if (!closed && sheet.isConnected) { close(); showError('这张图片无法处理，换一张试试'); }
       return;
     }
-    if (closed) return;
-    url = URL.createObjectURL(small.blob);
+    if (closed || !sheet.isConnected) return;
+    url = URL.createObjectURL(ready.blob);
     img.src = url;
     delete sheet.dataset.busy;
   }
@@ -965,29 +968,63 @@ async function start(role, issue, token, encodedKey) {
     } catch { return false; }
   }
 
+  // Decode a picture for drawing. createImageBitmap can stall on big photos in iPhone Safari,
+  // so give it a few seconds and fall back to a plain <img> (which also honours EXIF rotation).
+  async function loadPicture(blob) {
+    const viaImg = () => new Promise((resolve, reject) => {
+      const img = new Image();
+      img.onload = () => resolve(img);
+      img.onerror = reject;
+      img.src = URL.createObjectURL(blob);
+    });
+    if (!window.createImageBitmap) return viaImg();
+    const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('slow')), 6000));
+    try {
+      return await Promise.race([createImageBitmap(blob, { imageOrientation: 'from-image' }), timeout]);
+    } catch {
+      return viaImg();
+    }
+  }
+
   // Shrink until it fits the budget: GitHub comments are small, and every byte is downloaded by both sides.
+  // The big photo is drawn once; smaller tries are drawn from that copy, which keeps a phone responsive.
   async function compress(file, mirror = false) {
-    const bitmap = await createImageBitmap(file, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(file));
+    const picture = await loadPicture(file);
     const attempts = [[1440, .78], [1280, .72], [1280, .62], [1080, .6], [960, .55], [800, .5], [640, .45]];
-    let blob, w, h;
-    for (const [max, quality] of attempts) {
-      const scale = Math.min(1, max / Math.max(bitmap.width, bitmap.height));
-      w = Math.round(bitmap.width * scale);
-      h = Math.round(bitmap.height * scale);
+    const { width, height } = picture; // read now: a closed ImageBitmap reports 0
+    const fit = max => {
+      const scale = Math.min(1, max / Math.max(width, height));
+      return [Math.max(1, Math.round(width * scale)), Math.max(1, Math.round(height * scale))];
+    };
+    const draw = (source, w, h, flip) => {
       const canvas = document.createElement('canvas');
       canvas.width = w;
       canvas.height = h;
       const context = canvas.getContext('2d');
       context.fillStyle = '#fff';
       context.fillRect(0, 0, w, h);
-      if (mirror) context.setTransform(-1, 0, 0, 1, w, 0);
-      context.drawImage(bitmap, 0, 0, w, h);
+      if (flip) context.setTransform(-1, 0, 0, 1, w, 0);
+      context.drawImage(source, 0, 0, w, h);
+      return canvas;
+    };
+    const base = draw(picture, ...fit(attempts[0][0]), mirror);
+    picture.close?.();
+    if (picture.src?.startsWith('blob:')) URL.revokeObjectURL(picture.src);
+    let blob, canvas = base;
+    for (const [max, quality] of attempts) {
+      const [w, h] = fit(max);
+      if (w !== canvas.width) {
+        if (canvas !== base) canvas.width = 0;
+        canvas = draw(base, w, h, false);
+      }
       blob = await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', quality));
       if (blob && blob.size <= IMAGE_BUDGET) break;
     }
-    bitmap.close?.();
+    const size = { w: canvas.width, h: canvas.height };
+    canvas.width = 0;
+    base.width = 0; // let iPhone Safari free the canvas memory now
     if (!blob) throw new Error('encode failed');
-    return { blob, w, h };
+    return { blob, ...size };
   }
 
   // ---------- reply ----------
@@ -1667,7 +1704,7 @@ async function start(role, issue, token, encodedKey) {
 
   // Uploaded avatar: centre square, 160 px JPEG (a few KB), stored encrypted with the other settings.
   async function squareThumb(source) {
-    const bitmap = await createImageBitmap(source, { imageOrientation: 'from-image' }).catch(() => createImageBitmap(source));
+    const bitmap = await loadPicture(source);
     const side = Math.min(bitmap.width, bitmap.height);
     const canvas = document.createElement('canvas');
     canvas.width = canvas.height = 160;
@@ -1872,9 +1909,18 @@ async function start(role, issue, token, encodedKey) {
 
   const fileInput = $('#file');
   $('#attach').addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', () => {
-    if (fileInput.files[0]) sendImage(fileInput.files[0]);
-    fileInput.value = '';
+  fileInput.addEventListener('change', async () => {
+    const file = fileInput.files[0];
+    if (!file) return;
+    // Copy the photo into memory before anything else: on iPhone the picked file can become
+    // unreadable once the input is reset, which left the preview stuck.
+    try {
+      sendImage(new File([await file.arrayBuffer()], file.name || 'photo.jpg', { type: file.type || 'image/jpeg' }));
+    } catch {
+      showError('这张图片无法读取，换一张试试');
+    } finally {
+      fileInput.value = '';
+    }
   });
   draft.addEventListener('paste', event => {
     const files = [...(event.clipboardData?.files || [])].filter(file => file.type.startsWith('image/'));
