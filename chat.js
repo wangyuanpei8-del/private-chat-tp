@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=37';
+} from './common.js?v=38';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -59,6 +59,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 38, date: '11月30日', items: ['修好“今天打开次数”在重新添加到主屏幕后被清零的问题'] },
   { v: 37, date: '11月30日', items: ['收消息更快：新消息一到就显示，不再陪着房间状态一起等', '弱网下文字不会重复发送，发送中和发送后始终是同一个气泡', '自动更新会等消息发完再切换，正在打的字会保留'] },
   { v: 36, date: '11月30日', items: ['图片秒出：对方先看到模糊的小图，清晰版到了自动替换', '发图更快：图片分段两段同时上传', '网络抖动后恢复更快：页面开着时最多 5 秒就重试，网络恢复立刻同步'] },
   { v: 35, date: '11月30日', items: ['修好手机上点“镜像”后按钮没反应：翻转后的图片不会再挡住按钮'] },
@@ -356,7 +357,9 @@ async function start(role, issue, token, encodedKey) {
     return presenceCache.get(cacheId);
   }
 
-  async function readPresence() {
+  // fromServer: false when reading this device's cache, which can be days old. Its copy of my open
+  // times must not be trusted, or the next heartbeat would overwrite the newer list on the server.
+  async function readPresence(fromServer = true) {
     const mine = [], theirs = [];
     for (const c of comments.values()) {
       if (c.presence?.f === role) mine.push(c);
@@ -364,16 +367,16 @@ async function start(role, issue, token, encodedKey) {
     }
     const newest = list => list.sort((x, y) => y.updated - x.updated)[0];
     const myLatest = newest(mine);
-    if (myLatest) {
+    if (myLatest && fromServer) {
       myPresence = myLatest.id;
-      // Two tabs or devices may each have made one: keep the newest.
-      for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
-      if (!myOpensLoaded) {
-        const data = await openPresence(myLatest);
+      // Two tabs or devices may each have made one: keep their opens, then keep only the newest comment.
+      for (const c of mine) {
+        const data = await openPresence(c);
         if (Array.isArray(data?.opens)) myOpens = [...new Set([...data.opens.filter(Number.isFinite), ...myOpens])].sort((a, b) => a - b);
       }
+      for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
     }
-    myOpensLoaded = true;
+    if (fromServer) myOpensLoaded = true;
     const latest = newest(theirs);
     if (latest) {
       const data = await openPresence(latest);
@@ -678,7 +681,7 @@ async function start(role, issue, token, encodedKey) {
     await loadConfig();
     needFull = false;
     await rebuild();
-    await readPresence().catch(() => {});
+    await readPresence(false).catch(() => {});
     return true;
   }
 
