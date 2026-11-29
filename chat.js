@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=22';
+} from './common.js?v=23';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -24,13 +24,10 @@ if (window.visualViewport) {
   let frame = 0, height = -1, top = -1;
   const fit = () => {
     frame = 0;
-    // Only follow the visible area while the keyboard is up. Otherwise fill the whole screen:
-    // iPhone home-screen apps report a visible height without the status bar, which left a strip at the bottom.
-    // In an iPhone home-screen app the app owns the whole screen, so its full height is the screen's.
-    const full = navigator.standalone ? (innerWidth > innerHeight ? screen.width : screen.height) : document.documentElement.clientHeight;
-    const keyboard = full - visualViewport.height > 150;
+    // Only follow the visible area while the keyboard is up; otherwise simply fill the page.
+    const keyboard = innerHeight - visualViewport.height > 150;
     document.documentElement.toggleAttribute('data-keyboard', keyboard);
-    const h = keyboard ? Math.round(visualViewport.height) : navigator.standalone ? Math.max(full, innerHeight) : 0;
+    const h = keyboard ? Math.round(visualViewport.height) : 0;
     const t = keyboard ? Math.max(0, Math.round(visualViewport.offsetTop)) : 0;
     if (h !== height) { height = h; h ? root.setProperty('--app-height', h + 'px') : root.removeProperty('--app-height'); }
     if (t !== top) root.setProperty('--app-top', (top = t) + 'px');
@@ -60,6 +57,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 23, date: '11月29日', items: ['修复 iPhone 主屏幕 App 底部的空白条（需要删掉图标后重新添加到主屏幕一次）', '更新记录太长时可以滚动查看'] },
   { v: 22, date: '11月29日', items: ['修复 iPhone 上底部输入栏被挤出屏幕的问题'] },
   { v: 21, date: '11月29日', items: ['整体更流畅：打字、发消息、显示时间都更省力', '底部铺满屏幕，输入框调小、更贴合'] },
   { v: 20, date: '11月29日', items: ['发送后输入框和键盘保持打开，可以连续发送', '点一下聊天内容，键盘就会收起'] },
