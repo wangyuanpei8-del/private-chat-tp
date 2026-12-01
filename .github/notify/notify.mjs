@@ -1,6 +1,6 @@
 // Sends one push to the other person's phones for a new chat message.
-// Skips it when that person is looking at the chat, or when the same sender
-// already wrote in the last 90 seconds (a burst rings once).
+// Skips it when that person is looking at the chat. A burst of messages
+// collapses on its own: the workflow keeps only the newest waiting run.
 import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
 import webpush from 'web-push';
@@ -16,16 +16,11 @@ const me = meta(comment.body);
 if (!me || (me.f !== 'a' && me.f !== 'b')) process.exit(0);
 const them = me.f === 'a' ? 'b' : 'a';
 
-// Recent comments: earlier messages from the same sender, and the other person's presence.
-const created = Date.parse(comment.created_at);
-const since = new Date(created - 120_000).toISOString();
-const res = await fetch(`${event.issue.url}/comments?per_page=100&since=${since}`, {
+// The other person's presence: skip if they are looking at the chat.
+const res = await fetch(`${event.issue.url}/comments?per_page=100&since=${new Date(Date.now() - 120_000).toISOString()}`, {
   headers: { Authorization: `Bearer ${process.env.GITHUB_TOKEN}`, Accept: 'application/vnd.github+json' },
 });
 const recent = res.ok ? await res.json() : [];
-const burst = recent.some(c => c.id !== comment.id && c.body.startsWith('pc1 ') && Date.parse(c.created_at) < created
-  && created - Date.parse(c.created_at) < 90_000 && meta(c.body)?.f === me.f && !(meta(c.body)?.i > 0));
-if (burst) { console.log('same sender wrote moments ago: skip'); process.exit(0); }
 const looking = recent.some(c => c.body.startsWith('pc1p ') && meta(c.body)?.f === them && meta(c.body)?.o === 1
   && Date.now() - Date.parse(c.updated_at) < 65_000);
 if (looking) { console.log('recipient is looking at the chat: skip'); process.exit(0); }
