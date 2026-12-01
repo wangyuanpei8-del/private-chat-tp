@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=38';
+} from './common.js?v=39';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -49,6 +49,12 @@ const POLL_VISIBLE = 4000;
 const POLL_HIDDEN = 30000;
 // Presence: one encrypted comment per person, edited while the page is open.
 const PRESENCE = 'pc1p ';
+// Push notifications: VAPID key (the push service checks it) and the key that seals each phone's
+// push address so only the notify workflow can read it. Both private halves live in a repo secret.
+const PUSH_VAPID = 'BOPb401W2tNC62TTYM2HfV_fK3tSFDVWkuxUEIL9_e1q-AeDIfL7C8cJ_jnl6gDKi6kOCkPQLLvA_0bq1vOCu1U';
+const PUSH_SEAL = 'BLIVWd43NSoMecgOgV2L_eN3gLAFUIwSmRA2cpxHNPlrH4AdGUhAj_WweKvVSc5-YXEU3XccjrUSO9LPQHIADe0';
+const PUSH_MARK = 'pc1push ';
+const PUSH_ID = 'notes-push';
 const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
 const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
@@ -59,6 +65,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 39, date: '12月1日', items: ['新增消息通知：点右上角 ⋯ → 开启通知，对方发消息时会收到“降价啦，点击查看宝贝详情>>”'] },
   { v: 38, date: '11月30日', items: ['修好“今天打开次数”在重新添加到主屏幕后被清零的问题'] },
   { v: 37, date: '11月30日', items: ['收消息更快：新消息一到就显示，不再陪着房间状态一起等', '弱网下文字不会重复发送，发送中和发送后始终是同一个气泡', '自动更新会等消息发完再切换，正在打的字会保留'] },
   { v: 36, date: '11月30日', items: ['图片秒出：对方先看到模糊的小图，清晰版到了自动替换', '发图更快：图片分段两段同时上传', '网络抖动后恢复更快：页面开着时最多 5 秒就重试，网络恢复立刻同步'] },
@@ -394,7 +401,8 @@ async function start(role, issue, token, encodedKey) {
       const t = now();
       myOpens = myOpens.filter(x => t - x < 48 * HOUR).slice(-100);
       const on = document.visibilityState === 'visible';
-      const body = PRESENCE + JSON.stringify({ f: role }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens });
+      // o: looking at the chat right now (plain, so the notify workflow can skip pushing to someone who is).
+      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0 }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens });
       let data = null;
       if (myPresence) {
         try {
@@ -506,6 +514,101 @@ async function start(role, issue, token, encodedKey) {
       updateHeader();
       for (const view of views.values()) view.sig = '';
       render();
+    } catch {}
+  }
+
+  // ---------- push notifications ----------
+  // Each phone that turns them on stores its push address, sealed for the notify workflow,
+  // on a "pc1push" line of the issue body (outside the encrypted settings, which the workflow can't read).
+  const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+  const standalone = () => matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+  const b64u = bytes => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64u = text => Uint8Array.from(atob(text.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+
+  async function sealForWorkflow(text) {
+    const theirs = await crypto.subtle.importKey('raw', unb64u(PUSH_SEAL), { name: 'ECDH', namedCurve: 'P-256' }, false, []);
+    const mine = await crypto.subtle.generateKey({ name: 'ECDH', namedCurve: 'P-256' }, true, ['deriveBits']);
+    const shared = await crypto.subtle.deriveBits({ name: 'ECDH', public: theirs }, mine.privateKey, 256);
+    const hkdf = await crypto.subtle.importKey('raw', shared, 'HKDF', false, ['deriveKey']);
+    const aes = await crypto.subtle.deriveKey({ name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode('pc1push') }, hkdf, { name: 'AES-GCM', length: 256 }, false, ['encrypt']);
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, new TextEncoder().encode(text)));
+    const pub = new Uint8Array(await crypto.subtle.exportKey('raw', mine.publicKey));
+    return b64u(new Uint8Array([...pub, ...iv, ...sealed]));
+  }
+
+  const pushIdOf = async endpoint => b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(endpoint)))).slice(0, 12);
+
+  // Read the issue body fresh, change this role's push addresses, write it back (settings untouched).
+  async function savePush(change) {
+    const { data } = await api('GET', `${base}/${issue}`);
+    const [prefix, sealed] = (data.body || '').split(CONFIG_MARK);
+    const lines = prefix.trimEnd().split('\n');
+    const at = lines.findIndex(line => line.startsWith(PUSH_MARK));
+    let push = {};
+    if (at >= 0) { try { push = JSON.parse(lines[at].slice(PUSH_MARK.length)) || {}; } catch {} }
+    push[role] = change({ ...(push[role] || {}) });
+    const line = PUSH_MARK + JSON.stringify(push);
+    if (at >= 0) lines[at] = line; else lines.push(line);
+    const head = lines.filter(Boolean).join('\n').trim() || 'Encrypted data. Do not edit.';
+    const body = sealed === undefined ? head : head + '\n\n' + CONFIG_MARK + sealed.trim();
+    await api('PATCH', `${base}/${issue}`, { body });
+    issueBody = body;
+    issueEtag = null;
+  }
+
+  async function storeSubscription(subscription) {
+    const id = await pushIdOf(subscription.endpoint);
+    const sealed = await sealForWorkflow(JSON.stringify(subscription.toJSON()));
+    await savePush(mine => {
+      mine[id] = sealed;
+      const ids = Object.keys(mine);
+      for (const old of ids.slice(0, Math.max(0, ids.length - 3))) if (old !== id) delete mine[old]; // at most 3 phones
+      return mine;
+    });
+    localStorage.setItem(PUSH_ID, id);
+  }
+
+  async function enablePush() {
+    if (!standalone()) { showError('请先把聊天添加到主屏幕，从主屏幕图标打开后再开启通知'); return; }
+    try {
+      const permission = await Notification.requestPermission(); // must be the first await: iPhone only asks inside a tap
+      if (permission !== 'granted') { showError('通知没有被允许：可以在 设置 → 通知 里找到这个 App 打开'); return; }
+      setStatus('正在开启通知…', 'warn');
+      const registration = await navigator.serviceWorker.ready;
+      const subscription = await registration.pushManager.getSubscription()
+        || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(PUSH_VAPID) });
+      await storeSubscription(subscription);
+      setStatus('通知已开启', 'ok');
+    } catch {
+      setStatus('', 'ok');
+      showError('开启通知失败，稍后再试一次');
+    }
+  }
+
+  async function disablePush() {
+    try {
+      const id = localStorage.getItem(PUSH_ID);
+      localStorage.removeItem(PUSH_ID);
+      const registration = await navigator.serviceWorker.ready;
+      await (await registration.pushManager.getSubscription())?.unsubscribe();
+      if (id) await savePush(mine => { delete mine[id]; return mine; });
+      setStatus('通知已关闭', 'ok');
+    } catch {
+      showError('关闭通知失败，稍后再试一次');
+    }
+  }
+
+  // On every open: clear shown notifications, and re-register if the phone's push address changed.
+  async function refreshPush() {
+    if (!pushSupported()) return;
+    try {
+      const registration = await navigator.serviceWorker.ready;
+      (await registration.getNotifications?.())?.forEach(n => n.close());
+      if (!localStorage.getItem(PUSH_ID) || Notification.permission !== 'granted') return;
+      const subscription = await registration.pushManager.getSubscription()
+        || await registration.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: unb64u(PUSH_VAPID) });
+      if (await pushIdOf(subscription.endpoint) !== localStorage.getItem(PUSH_ID)) await storeSubscription(subscription);
     } catch {}
   }
 
@@ -1708,6 +1811,10 @@ async function start(role, issue, token, encodedKey) {
 
     const hasPin = !!savedPin();
     menu.append(menuItem(hasPin ? '关闭进入密码' : '设置进入密码', () => { closeMenu(); hasPin ? removePin() : setPin(); }));
+    if (pushSupported()) {
+      const on = !!localStorage.getItem(PUSH_ID) && Notification.permission === 'granted';
+      menu.append(menuItem(on ? '关闭通知' : '开启通知', () => { closeMenu(); on ? disablePush() : enablePush(); }));
+    }
     menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, '更新记录'); }));
@@ -2051,6 +2158,7 @@ async function start(role, issue, token, encodedKey) {
     onAttention();
     if (document.visibilityState === 'visible') {
       beat(hiddenSince && Date.now() - hiddenSince >= NEW_OPEN_AFTER);
+      refreshPush();
       hiddenSince = 0;
     } else {
       hiddenSince = Date.now();
@@ -2069,6 +2177,7 @@ async function start(role, issue, token, encodedKey) {
   form.hidden = false;
   setStatus('正在连接', 'warn');
   lock();
+  refreshPush();
   if (await loadCache()) {
     render();
     scrollToBottom();

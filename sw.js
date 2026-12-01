@@ -1,7 +1,7 @@
-// Minimal service worker: lets the page be installed to the home screen and
-// open instantly (also offline) from cache. GitHub API calls are never cached.
-const CACHE = 'notes-v38';
-const SHELL = ['./', 'chat.css?v=38', 'chat.js?v=38', 'common.js?v=38', 'manifest.webmanifest', 'icon-192.png'];
+// Minimal service worker: lets the page be installed to the home screen, open instantly
+// (also offline) from cache, and show push notifications. GitHub API calls are never cached.
+const CACHE = 'notes-v39';
+const SHELL = ['./', 'chat.css?v=39', 'chat.js?v=39', 'common.js?v=39', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -37,3 +37,16 @@ self.addEventListener('fetch', event => {
   }));
 });
 
+
+// Push from the notify workflow. It carries only a fixed line of text, never message content.
+self.addEventListener('push', event => {
+  let text = '降价啦，点击查看宝贝详情>>';
+  try { const data = event.data && event.data.json(); if (data && typeof data.t === 'string') text = data.t; } catch {}
+  event.waitUntil(self.registration.showNotification(text, { tag: 'notes', icon: 'icon-192.png' }));
+});
+
+self.addEventListener('notificationclick', event => {
+  event.notification.close();
+  event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true })
+    .then(list => (list[0] ? list[0].focus() : self.clients.openWindow('./'))));
+});
