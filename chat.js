@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=40';
+} from './common.js?v=41';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -62,10 +62,12 @@ const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new ope
 const IMAGE_BUDGET = 140 * 1024; // bytes after compression (~3–4 comments): small enough for a slow link
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
+const OUTBOX = 'notes-outbox:'; // + room: pictures still uploading, finished on the next open
 const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 41, date: '12月1日', items: ['发图后马上离开应用也不怕了：没传完的图片下次打开会自动补传', '发图更快：图片各段同时上传'] },
   { v: 40, date: '12月1日', items: ['聊天里的图片改成统一的小方块，点开看清晰大图', '新增以图换图：发图时点“换图”，对方要回一张图才能看清', '新增图标角标：⋯ → 开启图标角标，来消息时主屏幕图标右上角显示数字'] },
   { v: 39, date: '12月1日', items: ['新增消息通知：点右上角 ⋯ → 开启通知，对方发消息时会收到“降价啦，点击查看宝贝详情>>”'] },
   { v: 38, date: '11月30日', items: ['修好“今天打开次数”在重新添加到主屏幕后被清零的问题'] },
@@ -269,6 +271,7 @@ async function start(role, issue, token, encodedKey) {
   let replyTo = null;
   let armed = null;
   let pendingCounter = 0;
+  let resumed = false;
   let locked = false;
   let lastActivity = 0;
   let saveTimer;
@@ -280,6 +283,7 @@ async function start(role, issue, token, encodedKey) {
   let beating = false, beatAgain = false;
   let hiddenSince = document.visibilityState === 'visible' ? 0 : 1;
   const cacheKey = `room:${repo}:${issue}`;
+  const outboxKey = OUTBOX + repo + ':' + issue;
 
   const now = () => Date.now() + clockOffset;
   // "Looking at the page": visible, and not blurred since the last interaction.
@@ -740,6 +744,7 @@ async function start(role, issue, token, encodedKey) {
     syncing = true;
     try {
       await sync();
+      if (!resumed) { resumed = true; resumeOutbox().catch(() => {}); }
       failures = 0;
       setStatus('', 'ok');
       sweep();
@@ -1020,9 +1025,11 @@ async function start(role, issue, token, encodedKey) {
           at = 1000;
         }
         for (; at < cipher.length; at += CHUNK_CHARS) p.chunks.push(cipher.slice(at, at + CHUNK_CHARS));
+        if (p.chunks.length > 1) saveOutbox(p);
       }
       const total = p.chunks.length;
-      // An image's pieces go up two at a time (about twice as fast on a slow link); p.posted is indexed by piece.
+      // An image's pieces all go up at once: done sooner, so leaving the app right after sending rarely cuts it short.
+      // p.posted is indexed by piece.
       const todo = [...Array(total).keys()].filter(index => !p.posted[index]);
       const upload1 = async index => {
         // Every message carries its id (g), text too: a retry after a lost reply is recognised as the same message.
@@ -1035,10 +1042,11 @@ async function start(role, issue, token, encodedKey) {
       };
       const upload = async () => { for (let index; (index = todo.shift()) !== undefined;) await upload1(index); };
       if (p.thumb && todo[0] === 0) await upload1(todo.shift()); // thumbnail piece first, alone
-      await Promise.all([upload(), upload()]);
+      await Promise.all(todo.map(() => upload()));
       // Done: hand the view over to the real message so it doesn't re-animate.
       clearTimeout(p.slowTimer);
       pending.delete(p.key);
+      dropOutbox(p.g);
       for (const raw of p.posted) if (raw) store(raw);
       commentCount = comments.size;
       issueEtag = null;
@@ -1063,8 +1071,45 @@ async function start(role, issue, token, encodedKey) {
     clearTimeout(p.retryTimer);
     clearTimeout(p.slowTimer);
     pending.delete(p.key);
+    dropOutbox(p.g);
     p.posted.forEach(raw => deleteComment(raw.id).catch(() => {}));
     render();
+  }
+
+  // A picture is several comments. iPhone freezes the app as soon as it's left, so a picture sent
+  // just before leaving can be cut short: its pieces are kept here and finished on the next open.
+  const readOutbox = () => { try { return JSON.parse(localStorage.getItem(outboxKey)) || {}; } catch { return {}; } };
+  const writeOutbox = box => {
+    try { Object.keys(box).length ? localStorage.setItem(outboxKey, JSON.stringify(box)) : localStorage.removeItem(outboxKey); } catch {}
+  };
+  function saveOutbox(p) {
+    const box = readOutbox();
+    box[p.g] = { chunks: p.chunks, thumb: p.thumb || '', sentAt: p.sentAt };
+    writeOutbox(box);
+  }
+  function dropOutbox(g) {
+    const box = readOutbox();
+    if (box[g]) { delete box[g]; writeOutbox(box); }
+  }
+
+  // After the first sync: pick up pictures that didn't finish, with the pieces the server already has.
+  async function resumeOutbox() {
+    const box = readOutbox();
+    const live = new Set([...pending.values()].map(p => p.g));
+    for (const [g, saved] of Object.entries(box)) {
+      if (live.has(g)) continue;
+      const parts = [...comments.values()].filter(c => c.meta?.g === g);
+      if (now() - saved.sentAt > 20 * HOUR || !Array.isArray(saved.chunks) || !parts.length && now() - saved.sentAt > HOUR) { dropOutbox(g); continue; }
+      const posted = [];
+      for (const c of parts) posted[c.meta.i || 0] = c.raw;
+      if (saved.chunks.every((_, index) => posted[index])) { dropOutbox(g); continue; }
+      const payload = await openPayload({ f: role }, saved.chunks.join(''));
+      if (!payload) { dropOutbox(g); continue; }
+      const p = { key: 'p' + ++pendingCounter, g, from: role, payload, sentAt: saved.sentAt, state: 'sending', tries: 0, posted, pending: true, chunks: saved.chunks, thumb: saved.thumb || undefined };
+      pending.set(p.key, p);
+      deliver(p);
+    }
+    if (pending.size) { await rebuild(); render(); }
   }
 
   function sendText() {
@@ -1328,7 +1373,7 @@ async function start(role, issue, token, encodedKey) {
 
     if (m.broken || m.stale) {
       bubble.classList.add('broken');
-      bubble.textContent = m.stale ? '（这条消息没有发送完整）' : '（无法解密这条消息）';
+      bubble.textContent = m.stale ? (m.from === other ? '（图片没传完，对方下次打开时会自动补上）' : '（图片没传完，请重新发送）') : '（无法解密这条消息）';
     } else if (!payload && typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) {
       // Blurred thumbnail in the same fixed box until the full picture arrives: no jump when it does.
       bubble.classList.add('has-image', 'thumb');
