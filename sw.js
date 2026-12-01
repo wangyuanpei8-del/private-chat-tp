@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen, open instantly
 // (also offline) from cache, and show push notifications. GitHub API calls are never cached.
-const CACHE = 'notes-v43';
-const SHELL = ['./', 'chat.css?v=43', 'chat.js?v=43', 'common.js?v=43', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v44';
+const SHELL = ['./', 'chat.css?v=44', 'chat.js?v=44', 'common.js?v=44', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
@@ -60,5 +60,10 @@ async function bumpBadge() {
 self.addEventListener('notificationclick', event => {
   event.notification.close();
   event.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true })
-    .then(list => (list[0] ? list[0].focus() : self.clients.openWindow('./'))));
+    .then(list => {
+      // The chat, not the setup page or another window of this site.
+      const home = new URL('./', self.registration.scope).pathname;
+      const chat = list.find(client => [home, home + 'index.html'].includes(new URL(client.url).pathname));
+      return chat ? chat.focus() : self.clients.openWindow('./');
+    }));
 });

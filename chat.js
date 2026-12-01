@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=43';
+} from './common.js?v=44';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -59,6 +59,7 @@ const PUSH_ID = 'notes-push';
 const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
 const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
+const IMAGE_UPLOADS = 3; // picture pieces uploading at once (one picture is ~3): a text sent meanwhile shares the line with few
 const IMAGE_BUDGET = 90 * 1024; // bytes after compression (~2–3 comments): quick on a slow link; the chat shows small tiles
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
@@ -67,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 44, date: '12月2日', items: ['新消息一到马上显示，不再等旧图片补完', '对方看图后标已读不再把整张图重新上传，国内更省流量、更快', '连发几张图时，中间发的文字不会被图片挤慢', '很久没发出去的消息会显示“未送达”，可以重发或删除，不会悄悄丢掉'] },
   { v: 43, date: '12月2日', items: ['切回应用时自动检查更新，不用再划掉重开', '图片压得更小，对方收图更快', '文字发完马上切走也不会丢，下次打开自动补发'] },
   { v: 42, date: '12月1日', items: ['网慢时收消息更稳：大图片下载慢不会再被中途放弃重来，文字消息不再排在图片后面等'] },
   { v: 41, date: '12月1日', items: ['发图后马上离开应用也不怕了：没传完的图片下次打开会自动补传', '发图更快：图片各段同时上传'] },
@@ -677,7 +679,7 @@ async function start(role, issue, token, encodedKey) {
     const { data } = await api('GET', `${base}/${issue}`);
     const [prefix, sealed] = (data.body || '').split(CONFIG_MARK);
     let config = {};
-    if (sealed) config = await decryptJson(key, 'pc1cfg', sealed.trim()).catch(() => ({}));
+    if (sealed) config = await decryptJson(key, 'pc1cfg', sealed.trim()); // unreadable: stop rather than overwrite with empty settings
     config = { ...config, ...patch };
     const body = (prefix.trimEnd() || 'Encrypted data. Do not edit.') + '\n\n' + CONFIG_MARK + await encryptJson(key, 'pc1cfg', config);
     await api('PATCH', `${base}/${issue}`, { body });
@@ -693,7 +695,7 @@ async function start(role, issue, token, encodedKey) {
 
   async function sync() {
     let changed = false;
-    if (needFull) {
+    if (needFull && !catching) { // (the catch-up may already be fetching everything)
       await fetchFull();
       await fetchIssue();
       needFull = false;
@@ -703,26 +705,44 @@ async function start(role, issue, token, encodedKey) {
       checkRoom();
       changed = await fetchSince();
     }
-    if (changed || firstLoad) {
-      await rebuild();
-      markRead(); // right away: read receipts must not wait for the slow catch-up below
+    if (changed || firstLoad || !myOpensLoaded) {
+      if (changed || firstLoad) await rebuild();
+      await readPresence().catch(() => {}); // local: decrypts the presence comments we already have
+      render(); // on screen now: new messages never wait for the slow catch-up below
+      markRead(); // the same for read receipts
     }
-    // Slow catch-up, only when something looks off.
-    let more = false;
-    if (needFull) {
-      await fetchFull();
-      needFull = false;
-      more = true;
-    } else if (countMismatch >= 2) {
-      // Seen on two room checks in a row, so not just one request overtaking the other.
-      countMismatch = 0;
-      more = await reconcile().then(
-        found => { commentCount = comments.size; return found; }, // the id list is the server's truth
-        async () => { await fetchFull(); return true; },
-      );
-    } else more = await fetchMissing();
-    if (more) await rebuild();
-    if (changed || more || firstLoad || !myOpensLoaded) await readPresence().catch(() => {});
+    catchUp();
+  }
+
+  // Slow catch-up, only when something looks off. It runs beside the polling, never in its way:
+  // a picture piece that takes long to re-read (slow link) must not hold up the next new message.
+  let catching = false;
+  async function catchUp() {
+    if (catching) return;
+    catching = true;
+    try {
+      let more = false;
+      if (needFull) {
+        await fetchFull();
+        needFull = false;
+        more = true;
+      } else if (countMismatch >= 2) {
+        // Seen on two room checks in a row, so not just one request overtaking the other.
+        countMismatch = 0;
+        more = await reconcile().then(
+          found => { commentCount = comments.size; return found; }, // the id list is the server's truth
+          async () => { await fetchFull(); return true; },
+        );
+      } else more = await fetchMissing();
+      if (more) {
+        await rebuild();
+        await readPresence().catch(() => {});
+        render();
+        markRead();
+      }
+    } catch {} finally {
+      catching = false;
+    }
   }
 
   // The comment count changed in a way `since` can't explain (a deletion, or a piece we missed).
@@ -900,6 +920,8 @@ async function start(role, issue, token, encodedKey) {
 
     }
     for (const groupKey of [...messages.keys()]) if (!seen.has(groupKey)) messages.delete(groupKey);
+    // Decrypted pictures leave memory with their message (recalled, expired).
+    for (const cacheKey of payloadCache.keys()) if (!messages.has(cacheKey.slice(0, cacheKey.lastIndexOf(':')))) payloadCache.delete(cacheKey);
     for (const message of messages.values()) lastActivity = Math.max(lastActivity, message.sentAt || 0, message.readAt || 0);
     firstLoad = false;
     saveCache();
@@ -918,6 +940,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function openReactions(cipher) {
+    if (reactionCache.size > 200) reactionCache.clear(); // old reactions add up while the app stays open
     if (!reactionCache.has(cipher)) reactionCache.set(cipher, await decryptJson(key, 'pc1x', cipher).catch(() => ({})));
     return reactionCache.get(cipher);
   }
@@ -935,36 +958,28 @@ async function start(role, issue, token, encodedKey) {
     return formatBody(meta, comment.cipher);
   }
 
-  // Read receipts: the reader stamps meta.r (ms) on every part of the other person's message.
+  // Read receipts: the reader stamps meta.r (ms) on the message's first piece only. An image's other
+  // pieces are large; rewriting them would upload the whole picture again over a slow link.
+  // Expiry (here and in the cleanup workflow) follows the first piece.
   function markRead() {
     if (!focused() || !veil.hidden) return;
     for (const message of messages.values()) {
-      if (message.from !== other || !message.complete || message.marking) continue;
-      const unmarked = message.ids.filter(id => comments.get(id)?.meta && !comments.get(id).meta.r)
-        .sort((x, y) => (comments.get(x).meta.i || 0) - (comments.get(y).meta.i || 0));
-      if (!unmarked.length) continue;
-      const stamp = message.readAt || Math.round(now());
+      if (message.from !== other || !message.complete || message.marking || message.readAt) continue;
+      const head = comments.get(message.ids[0]);
+      if (!head?.meta || head.meta.r) continue;
+      const stamp = Math.round(now());
       message.marking = true;
-      const patch = async id => {
-        const comment = comments.get(id);
-        if (!comment) return;
-        const meta = { ...comment.meta, r: stamp };
-        const startedAt = Date.now();
-        const { data } = await api('PATCH', `${base}/comments/${id}`, { body: bodyFor(comment, meta) });
-        learnClock(data.updated_at, startedAt);
-        store(data);
-      };
-      // The first piece carries the read mark the other side sees, so it goes alone and first;
-      // an image's other (large) pieces follow, and are retried next time if they fail.
-      const [first, ...rest] = unmarked;
-      patch(first).then(() => {
-        if (!message.readAt) {
+      const startedAt = Date.now();
+      api('PATCH', `${base}/comments/${head.id}`, { body: bodyFor(head, { ...head.meta, r: stamp }) })
+        .then(({ data }) => {
+          learnClock(data.updated_at, startedAt);
+          store(data);
           message.readAt = stamp;
           message.expiresAt = stamp + READ_TTL;
           render();
-        }
-        return Promise.all(rest.map(patch));
-      }).catch(() => {}).finally(() => { message.marking = false; });
+        })
+        .catch(() => {})
+        .finally(() => { message.marking = false; });
     }
   }
 
@@ -1067,10 +1082,14 @@ async function start(role, issue, token, encodedKey) {
         // Every message carries its id (g), text too: a retry after a lost reply is recognised as the same message.
         const meta = total > 1 ? { f: role, k: 'j', g: p.g, i: index, n: total } : { f: role, k: 'j', g: p.g };
         if (index === 0 && p.thumb) meta.t = p.thumb;
-        const startedAt = Date.now();
-        const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) }, {}, total > 1 ? 90000 : 30000);
-        learnClock(data.created_at, startedAt);
-        p.posted[index] = data;
+        const post = async () => {
+          const startedAt = Date.now();
+          const { data } = await api('POST', `${base}/${issue}/comments`, { body: formatBody(meta, p.chunks[index]) }, {}, total > 1 ? 90000 : 30000);
+          learnClock(data.created_at, startedAt);
+          p.posted[index] = data;
+        };
+        // Big picture pieces share a few upload slots across all messages; text and the tiny thumbnail piece skip the line.
+        await (p.payload.img && !(index === 0 && p.thumb) ? inImageSlot(post) : post());
       };
       const upload = async () => { for (let index; (index = todo.shift()) !== undefined;) await upload1(index); };
       if (p.thumb && todo[0] === 0) await upload1(todo.shift()); // thumbnail piece first, alone
@@ -1097,6 +1116,15 @@ async function start(role, issue, token, encodedKey) {
         render();
       }
     }
+  }
+
+  // Several pictures sent in a row would otherwise all upload at once and hold up a text typed meanwhile.
+  let imageUploads = 0;
+  const slotWaiters = [];
+  async function inImageSlot(task) {
+    while (imageUploads >= IMAGE_UPLOADS) await new Promise(resolve => slotWaiters.push(resolve));
+    imageUploads++;
+    try { return await task(); } finally { imageUploads--; slotWaiters.shift()?.(); }
   }
 
   function discard(p) {
@@ -1130,16 +1158,20 @@ async function start(role, issue, token, encodedKey) {
     const live = new Set([...pending.values()].map(p => p.g));
     for (const [g, saved] of Object.entries(box)) {
       if (live.has(g)) continue;
+      if (!Array.isArray(saved.chunks)) { dropOutbox(g); continue; }
       const parts = [...comments.values()].filter(c => c.meta?.g === g);
-      if (now() - saved.sentAt > 20 * HOUR || !Array.isArray(saved.chunks) || !parts.length && now() - saved.sentAt > HOUR) { dropOutbox(g); continue; }
-      const posted = [];
+      let posted = [];
       for (const c of parts) posted[c.meta.i || 0] = c.raw;
       if (saved.chunks.every((_, index) => posted[index])) { dropOutbox(g); continue; }
       const payload = await openPayload({ f: role }, saved.chunks.join(''));
       if (!payload) { dropOutbox(g); continue; }
-      const p = { key: 'p' + ++pendingCounter, g, from: role, payload, sentAt: saved.sentAt, state: 'sending', tries: 0, posted, pending: true, chunks: saved.chunks, thumb: saved.thumb || undefined };
+      // Too old to send on its own (nothing went up within an hour, or it's nearly a day old):
+      // shown as 未送达 with 重发 / 删除, never sent out of the blue and never dropped silently.
+      const late = now() - saved.sentAt > 20 * HOUR || !parts.length && now() - saved.sentAt > HOUR;
+      if (late && parts.length) { parts.forEach(c => deleteComment(c.id).catch(() => {})); posted = []; } // resent whole
+      const p = { key: 'p' + ++pendingCounter, g, from: role, payload, sentAt: saved.sentAt, state: late ? 'failed' : 'sending', late, tries: 0, posted, pending: true, chunks: saved.chunks, thumb: saved.thumb || undefined };
       pending.set(p.key, p);
-      deliver(p);
+      if (!late) deliver(p);
     }
     if (pending.size) { await rebuild(); render(); }
   }
@@ -1492,12 +1524,16 @@ async function start(role, issue, token, encodedKey) {
     add(timeOf(m.sentAt));
     if (m.pending) {
       if (m.state === 'failed') {
-        add('发送失败', 'failed');
+        add(m.late ? '未送达' : '发送失败', 'failed');
         const retry = document.createElement('button');
         retry.type = 'button';
         retry.className = 'link';
-        retry.textContent = '重试';
-        retry.addEventListener('click', () => { m.tries = 0; deliver(m); });
+        retry.textContent = m.late ? '重发' : '重试';
+        retry.addEventListener('click', () => {
+          if (m.late) { m.late = false; m.sentAt = now(); saveOutbox(m); } // goes out as a new message, at the bottom
+          m.tries = 0;
+          deliver(m);
+        });
         const drop = document.createElement('button');
         drop.type = 'button';
         drop.className = 'link danger';
@@ -2072,7 +2108,7 @@ async function start(role, issue, token, encodedKey) {
   // ---------- PIN lock (this device only) ----------
 
   function signOut() {
-    try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); } catch {}
+    try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); localStorage.removeItem(outboxKey); } catch {}
     cacheDelete(cacheKey).catch(() => {});
     location.replace(location.pathname + location.search);
   }
