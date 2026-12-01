@@ -1,4 +1,4 @@
-import { repoFromLocation, makeApi, toBase64Url, encodeName } from '../common.js?v=41';
+import { repoFromLocation, makeApi, toBase64Url, encodeName } from '../common.js?v=42';
 
 const $ = selector => document.querySelector(selector);
 const notice = $('#notice');
