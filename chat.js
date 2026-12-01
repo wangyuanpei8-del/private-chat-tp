@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=39';
+} from './common.js?v=40';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -54,6 +54,7 @@ const PRESENCE = 'pc1p ';
 const PUSH_VAPID = 'BOPb401W2tNC62TTYM2HfV_fK3tSFDVWkuxUEIL9_e1q-AeDIfL7C8cJ_jnl6gDKi6kOCkPQLLvA_0bq1vOCu1U';
 const PUSH_SEAL = 'BLIVWd43NSoMecgOgV2L_eN3gLAFUIwSmRA2cpxHNPlrH4AdGUhAj_WweKvVSc5-YXEU3XccjrUSO9LPQHIADe0';
 const PUSH_MARK = 'pc1push ';
+const BADGE = 'notes-badge'; // localStorage flag and the cache the service worker reads (not 'notes-v…': survives updates)
 const PUSH_ID = 'notes-push';
 const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
@@ -65,6 +66,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 40, date: '12月1日', items: ['聊天里的图片改成统一的小方块，点开看清晰大图', '新增以图换图：发图时点“换图”，对方要回一张图才能看清', '新增图标角标：⋯ → 开启图标角标，来消息时主屏幕图标右上角显示数字'] },
   { v: 39, date: '12月1日', items: ['新增消息通知：点右上角 ⋯ → 开启通知，对方发消息时会收到“降价啦，点击查看宝贝详情>>”'] },
   { v: 38, date: '11月30日', items: ['修好“今天打开次数”在重新添加到主屏幕后被清零的问题'] },
   { v: 37, date: '11月30日', items: ['收消息更快：新消息一到就显示，不再陪着房间状态一起等', '弱网下文字不会重复发送，发送中和发送后始终是同一个气泡', '自动更新会等消息发完再切换，正在打的字会保留'] },
@@ -593,16 +595,38 @@ async function start(role, issue, token, encodedKey) {
       const registration = await navigator.serviceWorker.ready;
       await (await registration.pushManager.getSubscription())?.unsubscribe();
       if (id) await savePush(mine => { delete mine[id]; return mine; });
+      if (localStorage.getItem(BADGE)) { localStorage.removeItem(BADGE); await writeBadge({ on: false, n: 0 }); navigator.clearAppBadge?.().catch(() => {}); }
       setStatus('通知已关闭', 'ok');
     } catch {
       showError('关闭通知失败，稍后再试一次');
     }
   }
 
-  // On every open: clear shown notifications, and re-register if the phone's push address changed.
+  // Home-screen icon badge: the service worker counts pushes while the app is closed.
+  // The setting lives in a cache entry because the service worker can't read localStorage.
+  const badgeSupported = () => pushSupported() && 'setAppBadge' in navigator;
+  const writeBadge = async state => (await caches.open(BADGE)).put('badge', new Response(JSON.stringify(state)));
+
+  async function toggleBadge(on) {
+    if (on && !(localStorage.getItem(PUSH_ID) && Notification.permission === 'granted')) {
+      await enablePush(); // the icon badge rides on notifications: iPhone only wakes the app for a push
+      if (!localStorage.getItem(PUSH_ID)) return;
+    }
+    try {
+      await writeBadge({ on, n: 0 });
+      on ? localStorage.setItem(BADGE, '1') : localStorage.removeItem(BADGE);
+      navigator.clearAppBadge?.().catch(() => {});
+      setStatus(on ? '图标角标已开启' : '图标角标已关闭', 'ok');
+    } catch {
+      showError('设置失败，稍后再试一次');
+    }
+  }
+
+  // On every open: clear shown notifications and the icon badge, and re-register if the phone's push address changed.
   async function refreshPush() {
     if (!pushSupported()) return;
     try {
+      if (localStorage.getItem(BADGE)) { navigator.clearAppBadge?.().catch(() => {}); writeBadge({ on: true, n: 0 }).catch(() => {}); }
       const registration = await navigator.serviceWorker.ready;
       (await registration.getNotifications?.())?.forEach(n => n.close());
       if (!localStorage.getItem(PUSH_ID) || Notification.permission !== 'granted') return;
@@ -833,7 +857,7 @@ async function start(role, issue, token, encodedKey) {
         message.payload = opened;
         message.broken = !opened;
       }
-      if (!complete && head.meta.t && !message.thumb) message.thumb = await decryptJson(key, 'pc1t', head.meta.t).catch(() => null);
+      if (head.meta.t && !message.thumb) message.thumb = await decryptJson(key, 'pc1t', head.meta.t).catch(() => null);
       message.reactions = head.meta.x ? await openReactions(head.meta.x) : {};
       messages.set(groupKey, message);
 
@@ -849,6 +873,7 @@ async function start(role, issue, token, encodedKey) {
       const { header, data } = unpackPayload(await decryptBytes(key, 'pc1|' + meta.f, cipher));
       const payload = { text: typeof header.text === 'string' ? header.text : '', reply: header.reply || null };
       if (header.img && data.length) payload.img = { blob: new Blob([data], { type: header.img.type || 'image/jpeg' }), w: header.img.w, h: header.img.h };
+      if (payload.img && header.swap === 1) payload.swap = true;
       return payload;
     } catch {
       return null;
@@ -979,6 +1004,7 @@ async function start(role, issue, token, encodedKey) {
       if (!p.chunks) {
         const header = { text: p.payload.text };
         if (p.payload.reply) header.reply = p.payload.reply;
+        if (p.payload.swap) header.swap = 1;
         let data;
         if (p.payload.img) {
           header.img = { type: p.payload.img.blob.type, w: p.payload.img.w, h: p.payload.img.h };
@@ -986,9 +1012,9 @@ async function start(role, issue, token, encodedKey) {
         }
         const cipher = await encryptBytes(key, 'pc1|' + role, packPayload(header, data));
         p.chunks = [];
-        // A big message starts with a tiny first piece carrying the encrypted thumbnail: it arrives first.
+        // A big (or 换图) message starts with a tiny first piece carrying the encrypted thumbnail: it arrives first.
         let at = 0;
-        if (p.payload.img?.thumb && cipher.length > CHUNK_CHARS) {
+        if (p.payload.img?.thumb && (p.payload.swap || cipher.length > CHUNK_CHARS)) {
           p.thumb = await encryptJson(key, 'pc1t', { d: p.payload.img.thumb, w: p.payload.img.w, h: p.payload.img.h });
           p.chunks.push(cipher.slice(0, 1000));
           at = 1000;
@@ -1078,9 +1104,15 @@ async function start(role, issue, token, encodedKey) {
       b.addEventListener('click', onClick);
       return b;
     };
-    let ready = null, url = '', closed = false;
+    let ready = null, url = '', closed = false, swap = false;
     const flip = button('镜像', 'flip', () => { mirror = !mirror; show(); });
-    const show = () => { img.classList.toggle('flipped', mirror); flip.setAttribute('aria-pressed', String(mirror)); };
+    // 换图: the other side sees it blurred until they send a picture back.
+    const trade = button('换图', 'flip trade', () => { swap = !swap; show(); });
+    const show = () => {
+      img.classList.toggle('flipped', mirror);
+      flip.setAttribute('aria-pressed', String(mirror));
+      trade.setAttribute('aria-pressed', String(swap));
+    };
     const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); };
     // Shrinking starts right away; the preview shows the small copy, never the full-size photo.
     const small = compress(file);
@@ -1090,12 +1122,12 @@ async function start(role, issue, token, encodedKey) {
       try {
         const picked = await small;
         if (url) URL.revokeObjectURL(url);
-        queue({ text: '', img: flipped ? await compress(picked.blob, true) : picked, reply: takeReply() });
+        queue({ text: '', img: flipped ? await compress(picked.blob, true) : picked, reply: takeReply(), swap });
       } catch {
         showError('这张图片无法处理，换一张试试');
       }
     });
-    bar.append(button('取消', 'cancel', close), flip, send);
+    bar.append(button('取消', 'cancel', close), flip, trade, send);
     show();
     sheet.append(stage, bar);
     document.body.append(sheet);
@@ -1247,7 +1279,7 @@ async function start(role, issue, token, encodedKey) {
     return svg;
   }
 
-  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), Boolean(m.thumb), m.reactions, names]);
+  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), Boolean(m.thumb), m.reactions, names, m.swapState || '']);
   const metaSignature = m => JSON.stringify([
     m.pending ? m.state + m.tries + (m.slow ? 's' : '') : 'ok', m.readAt ? 1 : 0,
     m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
@@ -1298,17 +1330,11 @@ async function start(role, issue, token, encodedKey) {
       bubble.classList.add('broken');
       bubble.textContent = m.stale ? '（这条消息没有发送完整）' : '（无法解密这条消息）';
     } else if (!payload && typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) {
-      // Blurred thumbnail at the final size until the full picture arrives: no jump when it does.
+      // Blurred thumbnail in the same fixed box until the full picture arrives: no jump when it does.
       bubble.classList.add('has-image', 'thumb');
       const img = new Image();
       img.src = m.thumb.d;
       img.alt = '';
-      if (m.thumb.w && m.thumb.h) {
-        img.width = m.thumb.w;
-        img.height = m.thumb.h;
-        img.style.aspectRatio = `${m.thumb.w} / ${m.thumb.h}`;
-        img.style.height = 'auto';
-      }
       bubble.append(img);
     } else if (!payload) {
       bubble.classList.add('loading');
@@ -1323,7 +1349,19 @@ async function start(role, issue, token, encodedKey) {
         quote.addEventListener('click', event => { event.stopPropagation(); jumpTo(payload.reply.k); });
         bubble.append(quote);
       }
-      if (payload.img) {
+      if (payload.img && m.swapState === 'locked') {
+        // Only the blurred small copy is shown; the real picture is never put on screen.
+        bubble.classList.add('has-image', 'locked');
+        const hasThumb = typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg');
+        const img = document.createElement(hasThumb ? 'img' : 'div');
+        if (hasThumb) { img.src = m.thumb.d; img.alt = ''; } else img.className = 'ph';
+        const label = document.createElement('button');
+        label.type = 'button';
+        label.className = 'unlock';
+        label.textContent = '🔒 发一张图解锁';
+        label.addEventListener('click', event => { event.stopPropagation(); fileInput.click(); });
+        bubble.append(img, label);
+      } else if (payload.img) {
         bubble.classList.add('has-image');
         if (!view.img) {
           view.url = URL.createObjectURL(payload.img.blob);
@@ -1331,17 +1369,17 @@ async function start(role, issue, token, encodedKey) {
           view.img.src = view.url;
           view.img.alt = '图片';
           view.img.decoding = 'async';
-          if (payload.img.w && payload.img.h) {
-            view.img.width = payload.img.w;
-            view.img.height = payload.img.h;
-            view.img.style.aspectRatio = `${payload.img.w} / ${payload.img.h}`;
-            view.img.style.height = 'auto';
-          }
           if (typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) view.img.style.background = `center / cover no-repeat url("${m.thumb.d}")`; // shown while the full picture decodes
           view.img.addEventListener('click', event => { event.stopPropagation(); openViewer(view.url); });
           view.img.addEventListener('load', () => { if (pinned) scrollToBottom(); });
         }
         bubble.append(view.img);
+        if (m.swapState) {
+          const note = document.createElement('div');
+          note.className = 'swap-note';
+          note.textContent = m.swapState === 'done' ? '已换图' : '换图 · 等对方回一张图';
+          bubble.append(note);
+        }
       }
       if (payload.text) {
         const text = document.createElement('div');
@@ -1425,6 +1463,13 @@ async function start(role, issue, token, encodedKey) {
     const before = list.children.length;
     const nodes = [];
     let lastDay = '';
+    // 换图: a swap picture unlocks once the person it was sent to sends any picture after it.
+    const lastImage = { a: 0, b: 0 };
+    for (const m of all) if (m.payload?.img) lastImage[m.from] = Math.max(lastImage[m.from], m.sentAt);
+    for (const m of all) {
+      const answered = m.payload?.swap && lastImage[m.from === 'a' ? 'b' : 'a'] >= m.sentAt; // same second counts: times are whole seconds
+      m.swapState = !m.payload?.swap ? '' : answered ? 'done' : m.from === role ? 'waiting' : 'locked';
+    }
     all.forEach((m, index) => {
       const day = dayOf(m.sentAt);
       if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
@@ -1535,8 +1580,8 @@ async function start(role, issue, token, encodedKey) {
         navigator.clipboard?.writeText(m.payload.text).catch(() => showError('复制失败'));
       }));
     }
-    if (m.payload.img) menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
-    if (m.payload.img) menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
+    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
+    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
     if (mine) {
       menu.append(menuItem(armed === m.key ? '确定撤回？再点一次' : '撤回', () => {
         if (armed !== m.key) {
@@ -1814,6 +1859,10 @@ async function start(role, issue, token, encodedKey) {
     if (pushSupported()) {
       const on = !!localStorage.getItem(PUSH_ID) && Notification.permission === 'granted';
       menu.append(menuItem(on ? '关闭通知' : '开启通知', () => { closeMenu(); on ? disablePush() : enablePush(); }));
+    }
+    if (badgeSupported()) {
+      const on = !!localStorage.getItem(BADGE);
+      menu.append(menuItem(on ? '关闭图标角标' : '开启图标角标', () => { closeMenu(); toggleBadge(!on); }));
     }
     menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
