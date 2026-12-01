@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=44';
+} from './common.js?v=45';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 45, date: '12月2日', items: ['修好偶尔刚收到的消息闪一下又消失', '发图更快：图片各段真正同时上传，某段失败也不会重复上传', '在这台设备上退出后，不会再收到通知和角标'] },
   { v: 44, date: '12月2日', items: ['新消息一到马上显示，不再等旧图片补完', '对方看图后标已读不再把整张图重新上传，国内更省流量、更快', '连发几张图时，中间发的文字不会被图片挤慢', '很久没发出去的消息会显示“未送达”，可以重发或删除，不会悄悄丢掉'] },
   { v: 43, date: '12月2日', items: ['切回应用时自动检查更新，不用再划掉重开', '图片压得更小，对方收图更快', '文字发完马上切走也不会丢，下次打开自动补发'] },
   { v: 42, date: '12月1日', items: ['网慢时收消息更稳：大图片下载慢不会再被中途放弃重来，文字消息不再排在图片后面等'] },
@@ -296,7 +297,8 @@ async function start(role, issue, token, encodedKey) {
   let beating = false, beatAgain = false;
   let hiddenSince = document.visibilityState === 'visible' ? 0 : 1;
   const cacheKey = `room:${repo}:${issue}`;
-  const outboxKey = OUTBOX + repo + ':' + issue;
+  // Per role: the same browser may open both links, and a message only decrypts as its sender.
+  const outboxKey = OUTBOX + repo + ':' + issue + ':' + role;
 
   const now = () => Date.now() + clockOffset;
   // "Looking at the page": visible, and not blurred since the last interaction.
@@ -463,15 +465,16 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function fetchFull() {
+    const asked = new Map([...comments].map(([id, c]) => [id, c.raw.updated_at])); // see reconcile()
     const all = [];
     for (let page = 1; ; page++) {
       const { data } = await api('GET', `${base}/${issue}/comments?per_page=100&page=${page}`, null, {}, 60000); // images make this big: give slow links time
       all.push(...data);
       if (data.length < 100) break;
     }
-    comments.clear();
-    maxUpdated = null;
-    for (const raw of all) store(raw);
+    const listed = new Set(all.map(raw => raw.id));
+    for (const [id, updated] of asked) if (!listed.has(id) && comments.get(id)?.raw.updated_at === updated) comments.delete(id);
+    for (const raw of all) if (!(comments.get(raw.id)?.raw.updated_at > raw.updated_at)) store(raw);
     sinceState = { url: '', etag: null };
   }
 
@@ -632,8 +635,8 @@ async function start(role, issue, token, encodedKey) {
       localStorage.removeItem(PUSH_ID);
       const registration = await navigator.serviceWorker.ready;
       await (await registration.pushManager.getSubscription())?.unsubscribe();
-      if (id) await savePush(mine => { delete mine[id]; return mine; });
       if (localStorage.getItem(BADGE)) { localStorage.removeItem(BADGE); await writeBadge({ on: false, n: 0 }); navigator.clearAppBadge?.().catch(() => {}); }
+      if (id) await savePush(mine => { delete mine[id]; return mine; }); // last: the only step that needs the network
       setStatus('通知已关闭', 'ok');
     } catch {
       showError('关闭通知失败，稍后再试一次');
@@ -752,6 +755,9 @@ async function start(role, issue, token, encodedKey) {
     const [owner, name] = repo.split('/');
     const query = 'query($o:String!,$n:String!,$i:Int!,$c:String){repository(owner:$o,name:$n){issue(number:$i){comments(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{databaseId updatedAt}}}}}';
     const server = new Map();
+    // Only comments we already had when asking can be judged gone: one that arrives while the
+    // answer is on its way (polling runs beside this) is newer than the list, not deleted.
+    const asked = new Map([...comments].map(([id, c]) => [id, c.raw.updated_at]));
     let cursor = null;
     for (;;) {
       const { data } = await api('POST', '/graphql', { query, variables: { o: owner, n: name, i: Number(issue), c: cursor } }, {}, 30000);
@@ -762,7 +768,7 @@ async function start(role, issue, token, encodedKey) {
       cursor = page.pageInfo.endCursor;
     }
     let changed = false;
-    for (const id of [...comments.keys()]) if (!server.has(id)) { comments.delete(id); changed = true; }
+    for (const [id, updated] of asked) if (!server.has(id) && comments.get(id)?.raw.updated_at === updated) { comments.delete(id); changed = true; }
     const wanted = [...server].filter(([id, updated]) => comments.get(id)?.raw.updated_at !== updated).map(([id]) => id);
     if (wanted.length > 40) throw new Error('too many');
     const fetched = await Promise.all(wanted.map(id => api('GET', `${base}/comments/${id}`, null, {}, 30000).then(r => r.data, e => { if (e.status === 404) return null; throw e; })));
@@ -1091,9 +1097,14 @@ async function start(role, issue, token, encodedKey) {
         // Big picture pieces share a few upload slots across all messages; text and the tiny thumbnail piece skip the line.
         await (p.payload.img && !(index === 0 && p.thumb) ? inImageSlot(post) : post());
       };
-      const upload = async () => { for (let index; (index = todo.shift()) !== undefined;) await upload1(index); };
+      const upload = async () => { for (let index; !p.discarded && (index = todo.shift()) !== undefined;) await upload1(index); };
       if (p.thumb && todo[0] === 0) await upload1(todo.shift()); // thumbnail piece first, alone
-      await Promise.all(todo.map(() => upload()));
+      // One upload per piece, all at once (the picture slots pace them). Wait for every one to finish,
+      // even after a failure: a retry while pieces are still in flight would upload them twice.
+      const results = await Promise.allSettled(Array.from({ length: todo.length }, () => upload())); // (length read once: workers take from todo)
+      if (p.discarded) { p.posted.forEach(raw => raw && deleteComment(raw.id).catch(() => {})); return; } // deleted meanwhile
+      const failed = results.find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
       // Done: hand the view over to the real message so it doesn't re-animate.
       clearTimeout(p.slowTimer);
       pending.delete(p.key);
@@ -1108,6 +1119,7 @@ async function start(role, issue, token, encodedKey) {
       await rebuild();
       render();
     } catch (error) {
+      if (p.discarded) return;
       p.tries++;
       if (p.tries < 3 && error.status !== 401 && error.status !== 422) {
         p.retryTimer = setTimeout(() => deliver(p), [2000, 5000, 10000][p.tries - 1]);
@@ -1128,6 +1140,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function discard(p) {
+    p.discarded = true; // pieces still uploading are removed when they finish
     clearTimeout(p.retryTimer);
     clearTimeout(p.slowTimer);
     pending.delete(p.key);
@@ -1152,8 +1165,24 @@ async function start(role, issue, token, encodedKey) {
     if (box[g]) { delete box[g]; writeOutbox(box); }
   }
 
+  // Until v44 the outbox had no role in its name: take over this role's messages (they decrypt as ours), leave the rest.
+  async function adoptOldOutbox() {
+    const oldKey = OUTBOX + repo + ':' + issue;
+    let old;
+    try { old = JSON.parse(localStorage.getItem(oldKey) || 'null'); } catch {}
+    if (!old) return;
+    const box = readOutbox(), rest = {};
+    for (const [g, saved] of Object.entries(old)) {
+      const ours = Array.isArray(saved?.chunks) && await openPayload({ f: role }, saved.chunks.join(''));
+      if (ours) box[g] = saved; else rest[g] = saved;
+    }
+    writeOutbox(box);
+    try { Object.keys(rest).length ? localStorage.setItem(oldKey, JSON.stringify(rest)) : localStorage.removeItem(oldKey); } catch {}
+  }
+
   // After the first sync: pick up pictures that didn't finish, with the pieces the server already has.
   async function resumeOutbox() {
+    await adoptOldOutbox();
     const box = readOutbox();
     const live = new Set([...pending.values()].map(p => p.g));
     for (const [g, saved] of Object.entries(box)) {
@@ -2107,9 +2136,14 @@ async function start(role, issue, token, encodedKey) {
 
   // ---------- PIN lock (this device only) ----------
 
-  function signOut() {
+  async function signOut() {
     try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); localStorage.removeItem(outboxKey); } catch {}
     cacheDelete(cacheKey).catch(() => {});
+    // Signed out = no more notifications or badge on this phone (waits at most 5 s for the network).
+    if (localStorage.getItem(PUSH_ID) || localStorage.getItem(BADGE)) {
+      setStatus('正在退出…', 'warn');
+      await Promise.race([disablePush(), new Promise(resolve => setTimeout(resolve, 5000))]);
+    }
     location.replace(location.pathname + location.search);
   }
 
