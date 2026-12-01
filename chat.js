@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=45';
+} from './common.js?v=46';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 46, date: '12月2日', items: ['更新记录显示版本号，标题里能看到当前是哪一版', '更新更及时：新版本安装时一定拿最新的页面，不会被旧页面耽搁'] },
   { v: 45, date: '12月2日', items: ['修好偶尔刚收到的消息闪一下又消失', '发图更快：图片各段真正同时上传，某段失败也不会重复上传', '在这台设备上退出后，不会再收到通知和角标'] },
   { v: 44, date: '12月2日', items: ['新消息一到马上显示，不再等旧图片补完', '对方看图后标已读不再把整张图重新上传，国内更省流量、更快', '连发几张图时，中间发的文字不会被图片挤慢', '很久没发出去的消息会显示“未送达”，可以重发或删除，不会悄悄丢掉'] },
   { v: 43, date: '12月2日', items: ['切回应用时自动检查更新，不用再划掉重开', '图片压得更小，对方收图更快', '文字发完马上切走也不会丢，下次打开自动补发'] },
@@ -2008,7 +2009,7 @@ async function start(role, issue, token, encodedKey) {
     }
     menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
     menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
-    menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, '更新记录'); }));
+    menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
     menu.append(document.createElement('hr'));
     menu.append(menuItem('在这台设备上退出', signOut, true));
     const info = document.createElement('p');
@@ -2409,7 +2410,7 @@ async function start(role, issue, token, encodedKey) {
     for (const change of list) {
       const date = document.createElement('p');
       date.className = 'date';
-      date.textContent = change.date;
+      date.textContent = `v${change.v} · ${change.date}`;
       const items = document.createElement('ul');
       for (const text of change.items) {
         const item = document.createElement('li');
