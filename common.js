@@ -35,30 +35,48 @@ export function decodeName(encoded) {
 }
 
 export function makeApi(token) {
+  // timeout: how long the request may go without progress. A big answer on a slow link keeps
+  // going while bytes arrive; only a stalled one is given up (then retried by the caller).
   return async function api(method, path, body, headers = {}, timeout = 15000) {
-    const response = await fetch(API + path, {
-      method,
-      headers: {
-        Accept: 'application/vnd.github+json',
-        Authorization: 'Bearer ' + token,
-        'X-GitHub-Api-Version': '2022-11-28',
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
-        ...headers,
-      },
-      body: body ? JSON.stringify(body) : undefined,
-      cache: 'no-store',
-      credentials: 'omit',
-      referrerPolicy: 'no-referrer',
-      signal: AbortSignal.timeout(timeout),
-    });
-    if (response.status === 304 || response.status === 204) return { status: response.status, headers: response.headers, data: null };
-    const data = await response.json().catch(() => null);
-    if (!response.ok) {
-      const error = new Error(data?.message || 'HTTP ' + response.status);
-      error.status = response.status;
-      throw error;
+    const controller = new AbortController();
+    let timer = setTimeout(() => controller.abort(), timeout);
+    const alive = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort(), timeout); };
+    try {
+      const response = await fetch(API + path, {
+        method,
+        headers: {
+          Accept: 'application/vnd.github+json',
+          Authorization: 'Bearer ' + token,
+          'X-GitHub-Api-Version': '2022-11-28',
+          ...(body ? { 'Content-Type': 'application/json' } : {}),
+          ...headers,
+        },
+        body: body ? JSON.stringify(body) : undefined,
+        cache: 'no-store',
+        credentials: 'omit',
+        referrerPolicy: 'no-referrer',
+        signal: controller.signal,
+      });
+      if (response.status === 304 || response.status === 204) return { status: response.status, headers: response.headers, data: null };
+      alive();
+      let text = '';
+      if (response.body) {
+        const reader = response.body.getReader();
+        const decoder = new TextDecoder();
+        for (let part; !(part = await reader.read()).done;) { alive(); text += decoder.decode(part.value, { stream: true }); }
+        text += decoder.decode();
+      } else text = await response.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      if (!response.ok) {
+        const error = new Error(data?.message || 'HTTP ' + response.status);
+        error.status = response.status;
+        throw error;
+      }
+      return { status: response.status, headers: response.headers, data };
+    } finally {
+      clearTimeout(timer);
     }
-    return { status: response.status, headers: response.headers, data };
   };
 }
 

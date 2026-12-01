@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=41';
+} from './common.js?v=42';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -67,6 +67,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 42, date: '12月1日', items: ['网慢时收消息更稳：大图片下载慢不会再被中途放弃重来，文字消息不再排在图片后面等'] },
   { v: 41, date: '12月1日', items: ['发图后马上离开应用也不怕了：没传完的图片下次打开会自动补传', '发图更快：图片各段同时上传'] },
   { v: 40, date: '12月1日', items: ['聊天里的图片改成统一的小方块，点开看清晰大图', '新增以图换图：发图时点“换图”，对方要回一张图才能看清', '新增图标角标：⋯ → 开启图标角标，来消息时主屏幕图标右上角显示数字'] },
   { v: 39, date: '12月1日', items: ['新增消息通知：点右上角 ⋯ → 开启通知，对方发消息时会收到“降价啦，点击查看宝贝详情>>”'] },
@@ -463,22 +464,43 @@ async function start(role, issue, token, encodedKey) {
   }
 
   // Only comments created or edited since the newest one we have. 304s are free.
+  // New and changed comments, a few at a time: a text never waits behind a big picture that came after it,
+  // and each page is shown as soon as it arrives.
+  const SINCE_PAGE = 8;
   async function fetchSince() {
     if (!maxUpdated) return false;
+    const before = maxUpdated;
     const since = new Date(Date.parse(maxUpdated) - 3000).toISOString().replace(/\.\d+Z$/, 'Z');
-    const url = `${base}/${issue}/comments?per_page=100&since=${since}`;
-    const headers = sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
-    const result = await api('GET', url, null, headers, 8000); // small and frequent: give up fast and retry
-    if (result.status === 304) return false;
-    sinceState = { url, etag: result.headers.get('ETag') };
-    if (result.data.length >= 100) { needFull = true; return false; }
     let changed = false;
-    for (const raw of result.data) {
-      const known = comments.get(raw.id);
-      if (!known || known.raw.updated_at !== raw.updated_at || known.raw.body !== raw.body) changed = true;
-      store(raw);
+    for (let page = 1; ; page++) {
+      const url = `${base}/${issue}/comments?per_page=${SINCE_PAGE}&page=${page}&since=${since}`;
+      const headers = page === 1 && sinceState.url === url && sinceState.etag ? { 'If-None-Match': sinceState.etag } : {};
+      let result;
+      try {
+        result = await api('GET', url, null, headers, 8000); // gives up only when nothing arrives for 8 s
+      } catch (error) {
+        if (page === 1) throw error;
+        maxUpdated = before; // ask again from the same point next round; what arrived is kept
+        return changed;
+      }
+      if (page === 1) {
+        if (result.status === 304) {
+          if (!sinceState.full) return changed;
+          continue; // first page unchanged but full: newer comments would be on the next page
+        }
+        sinceState = { url, etag: result.headers.get('ETag'), full: result.data.length >= SINCE_PAGE };
+      }
+      let fresh = false;
+      for (const raw of result.data) {
+        const known = comments.get(raw.id);
+        if (!known || known.raw.updated_at !== raw.updated_at || known.raw.body !== raw.body) fresh = true;
+        store(raw);
+      }
+      changed ||= fresh;
+      if (result.data.length < SINCE_PAGE) return changed;
+      if (page * SINCE_PAGE >= 100) { needFull = true; return changed; }
+      if (fresh) { await rebuild(); render(); markRead(); } // show this page while the next one loads
     }
-    return changed;
   }
 
   // The issue itself: comment count (to notice deletions) and the encrypted nicknames.
