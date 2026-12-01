@@ -26,18 +26,21 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          ids=$(gh api --paginate "repos/$REPO/issues/comments?per_page=100" --jq '
-            .[]
-            | select(.body | startswith("pc1 "))
-            | (try (.body | split("\n")[0] | ltrimstr("pc1 ") | fromjson) catch {}) as $meta
-            | ($meta.r // 0) as $r
-            | (if $r > 0 then ($r / 1000) + 10800
-               else (.created_at | fromdateiso8601) + 86400 end) as $expires
+          # A picture is several comments sharing meta.g; the read time is on its first piece,
+          # so all pieces of one message expire together.
+          ids=$(gh api --paginate "repos/$REPO/issues/comments?per_page=100" | jq -rs '
+            [ (add // [])[]
+              | select(.body | startswith("pc1 "))
+              | (try (.body | split("\n")[0] | ltrimstr("pc1 ") | fromjson) catch {}) as $meta
+              | { id, key: ($meta.g // ("c" + (.id | tostring))), r: ($meta.r // 0), created: (.created_at | fromdateiso8601) } ]
+            | group_by(.key)[]
+            | (map(.r) | max) as $r
+            | (map(.created) | min) as $created
+            | (if $r > 0 then ($r / 1000) + 10800 else $created + 86400 end) as $expires
             | select($expires <= now)
-            | .id')
-          count=0
+            | .[].id')
+          deleted=0 failed=0
           for id in $ids; do
-            gh api -X DELETE "repos/$REPO/issues/comments/$id" --silent || true
-            count=$((count + 1))
+            if gh api -X DELETE "repos/$REPO/issues/comments/$id" --silent; then deleted=$((deleted + 1)); else failed=$((failed + 1)); fi
           done
-          echo "deleted $count"
+          echo "deleted $deleted, failed $failed (already gone counts as failed)"
