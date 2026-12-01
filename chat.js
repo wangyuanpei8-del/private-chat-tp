@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=42';
+} from './common.js?v=43';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -59,7 +59,7 @@ const PUSH_ID = 'notes-push';
 const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
 const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
-const IMAGE_BUDGET = 140 * 1024; // bytes after compression (~3–4 comments): small enough for a slow link
+const IMAGE_BUDGET = 90 * 1024; // bytes after compression (~2–3 comments): quick on a slow link; the chat shows small tiles
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
 const OUTBOX = 'notes-outbox:'; // + room: pictures still uploading, finished on the next open
@@ -67,6 +67,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 43, date: '12月2日', items: ['切回应用时自动检查更新，不用再划掉重开', '图片压得更小，对方收图更快', '文字发完马上切走也不会丢，下次打开自动补发'] },
   { v: 42, date: '12月1日', items: ['网慢时收消息更稳：大图片下载慢不会再被中途放弃重来，文字消息不再排在图片后面等'] },
   { v: 41, date: '12月1日', items: ['发图后马上离开应用也不怕了：没传完的图片下次打开会自动补传', '发图更快：图片各段同时上传'] },
   { v: 40, date: '12月1日', items: ['聊天里的图片改成统一的小方块，点开看清晰大图', '新增以图换图：发图时点“换图”，对方要回一张图才能看清', '新增图标角标：⋯ → 开启图标角标，来消息时主屏幕图标右上角显示数字'] },
@@ -193,7 +194,16 @@ if (!window.isSecureContext || !crypto.subtle) {
       if (!draft.value.trim()) tryReload();
       else document.addEventListener('visibilitychange', tryReload, { once: true });
     });
-    navigator.serviceWorker.register('sw.js').then(registration => registration.update()).catch(() => {});
+    navigator.serviceWorker.register('sw.js').then(registration => {
+      registration.update().catch(() => {});
+      // iPhone resumes a home-screen app without reloading it, so look for a new version on every return too.
+      let lastCheck = Date.now();
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState !== 'visible' || Date.now() - lastCheck < MINUTE) return;
+        lastCheck = Date.now();
+        registration.update().catch(() => {});
+      });
+    }).catch(() => {});
   }
   start(...link.slice(1, 5)).catch(error => {
     console.error(error);
@@ -1047,7 +1057,7 @@ async function start(role, issue, token, encodedKey) {
           at = 1000;
         }
         for (; at < cipher.length; at += CHUNK_CHARS) p.chunks.push(cipher.slice(at, at + CHUNK_CHARS));
-        if (p.chunks.length > 1) saveOutbox(p);
+        saveOutbox(p); // until every piece is up: finished on the next open if the app is left first
       }
       const total = p.chunks.length;
       // An image's pieces all go up at once: done sooner, so leaving the app right after sending rarely cuts it short.
@@ -1098,8 +1108,8 @@ async function start(role, issue, token, encodedKey) {
     render();
   }
 
-  // A picture is several comments. iPhone freezes the app as soon as it's left, so a picture sent
-  // just before leaving can be cut short: its pieces are kept here and finished on the next open.
+  // iPhone freezes the app as soon as it's left, so a message sent just before leaving can be cut short
+  // (a picture is several comments): its pieces are kept here and finished on the next open.
   const readOutbox = () => { try { return JSON.parse(localStorage.getItem(outboxKey)) || {}; } catch { return {}; } };
   const writeOutbox = box => {
     try { Object.keys(box).length ? localStorage.setItem(outboxKey, JSON.stringify(box)) : localStorage.removeItem(outboxKey); } catch {}
@@ -1248,7 +1258,7 @@ async function start(role, issue, token, encodedKey) {
   // The big photo is drawn once; smaller tries are drawn from that copy, which keeps a phone responsive.
   async function compress(file, mirror = false) {
     const picture = await loadPicture(file);
-    const attempts = [[1440, .78], [1280, .72], [1280, .62], [1080, .6], [960, .55], [800, .5], [640, .45]];
+    const attempts = [[1080, .66], [1080, .56], [960, .52], [800, .5], [640, .45]];
     const { width, height } = picture; // read now: a closed ImageBitmap reports 0
     const fit = max => {
       const scale = Math.min(1, max / Math.max(width, height));
@@ -1395,7 +1405,7 @@ async function start(role, issue, token, encodedKey) {
 
     if (m.broken || m.stale) {
       bubble.classList.add('broken');
-      bubble.textContent = m.stale ? (m.from === other ? '（图片没传完，对方下次打开时会自动补上）' : '（图片没传完，请重新发送）') : '（无法解密这条消息）';
+      bubble.textContent = m.stale ? (m.from === other ? '（还没传完，对方下次打开时会自动补上）' : '（没发送完整，请重新发送）') : '（无法解密这条消息）';
     } else if (!payload && typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg')) {
       // Blurred thumbnail in the same fixed box until the full picture arrives: no jump when it does.
       bubble.classList.add('has-image', 'thumb');
