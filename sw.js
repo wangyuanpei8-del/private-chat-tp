@@ -1,10 +1,12 @@
 // Minimal service worker: lets the page be installed to the home screen, open instantly
 // (also offline) from cache, and show push notifications. GitHub API calls are never cached.
-const CACHE = 'notes-v45';
-const SHELL = ['./', 'chat.css?v=45', 'chat.js?v=45', 'common.js?v=45', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v46';
+const SHELL = ['./', 'chat.css?v=46', 'chat.js?v=46', 'common.js?v=46', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
-  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL)).then(() => self.skipWaiting()));
+  // cache: 'reload' skips the browser's HTTP cache (GitHub Pages lets it keep the page 10 minutes):
+  // otherwise a new version could store the previous page and the update would only show up much later.
+  event.waitUntil(caches.open(CACHE).then(cache => cache.addAll(SHELL.map(url => new Request(url, { cache: 'reload' })))).then(() => self.skipWaiting()));
 });
 
 self.addEventListener('activate', event => {
@@ -25,7 +27,8 @@ self.addEventListener('fetch', event => {
   const key = event.request.mode === 'navigate' ? new Request(url.origin + url.pathname) : event.request;
   event.respondWith(caches.open(CACHE).then(async cache => {
     const cached = await cache.match(key);
-    const fresh = fetch(event.request).then(response => {
+    // The page itself is always checked with the server (a 304 when unchanged); its versioned files never change.
+    const fresh = (event.request.mode === 'navigate' ? fetch(url.origin + url.pathname, { cache: 'no-cache' }) : fetch(event.request)).then(response => {
       if (response.ok) cache.put(key, response.clone());
       return response;
     });
