@@ -1,0 +1,30 @@
+# Push notification to the other person when a chat message arrives.
+# The push carries a fixed line of text only; messages stay encrypted.
+name: notify
+
+on:
+  issue_comment:
+    types: [created]
+
+permissions:
+  issues: read
+
+concurrency:
+  group: notify-${{ github.event.issue.number }}
+  cancel-in-progress: false
+
+jobs:
+  notify:
+    # Chat messages only, and only the first piece of an image.
+    if: startsWith(github.event.comment.body, 'pc1 ') && (!contains(github.event.comment.body, '"i":') || contains(github.event.comment.body, '"i":0,'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: .github/notify
+      - run: npm install --prefix .github/notify --no-audit --no-fund --silent
+      - run: node .github/notify/notify.mjs
+        env:
+          PUSH_KEYS: ${{ secrets.PUSH_KEYS }}
+          GITHUB_TOKEN: ${{ github.token }}
