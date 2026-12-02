@@ -391,10 +391,10 @@ main::before {
 .sticker-panel { position: absolute; max-height: min(22rem, 48dvh); display: flex; flex-direction: column; padding: .3rem; }
 .sticker-body { overflow-y: auto; overscroll-behavior: contain; }
 .sticker-panel .note { padding: .35rem .4rem .2rem; }
-.sticker-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: .35rem; padding: .2rem .2rem .4rem; }
-#app .sticker-panel .sticker-cell { min-height: 0; aspect-ratio: 1; padding: .3rem; border-radius: .7rem; display: grid; place-items: center; background: color-mix(in srgb, var(--text) 5%, transparent) !important; border: 2px solid transparent; box-shadow: none !important; text-shadow: none !important; color: var(--muted); font-size: .8rem; font-weight: 500; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
-.sticker-cell img { max-width: 100%; max-height: 100%; object-fit: contain; pointer-events: none; }
-.sticker-cell[data-pinned]::after { content: "📌"; position: absolute; font-size: .65rem; transform: translate(1.4rem, -1.4rem); }
+.sticker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; padding: .2rem .2rem .4rem; }
+#app .sticker-panel .sticker-cell { min-height: 0; width: 100%; aspect-ratio: 1; overflow: hidden; padding: .3rem; border-radius: .7rem; display: grid; place-items: center; background: color-mix(in srgb, var(--text) 5%, transparent) !important; border: 2px solid transparent; box-shadow: none !important; text-shadow: none !important; color: var(--muted); font-size: .8rem; font-weight: 500; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+.sticker-cell img { position: absolute; inset: .3rem; width: calc(100% - .6rem); height: calc(100% - .6rem); object-fit: contain; pointer-events: none; }
+.sticker-cell[data-pinned]::after { content: "📌"; position: absolute; top: .1rem; right: .15rem; font-size: .65rem; }
 .sticker-cell { position: relative; }
 #app .sticker-panel .sticker-cell[data-selected] { border-color: var(--accent); }
 .sticker-actions { display: flex; gap: .2rem; border-bottom: 1px solid var(--line); margin-bottom: .2rem; padding-bottom: .2rem; }
