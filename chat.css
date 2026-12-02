@@ -248,6 +248,7 @@ textarea:focus { border-color: var(--accent); outline: none; }
 .popover .item:hover { background: color-mix(in srgb, var(--text) 7%, transparent); }
 .popover .item.danger { color: var(--danger); }
 .popover .note { padding: .3rem .75rem; font-size: .75rem; color: var(--muted); margin: 0; }
+.popover .warn-note { color: var(--danger); line-height: 1.5; }
 .popover hr { border: 0; border-top: 1px solid var(--line); margin: .3rem 0; }
 .popover .group { margin: .45rem .75rem .1rem; font-size: .7rem; color: var(--muted); letter-spacing: .06em; }
 .popover .group:first-child { margin-top: .2rem; }

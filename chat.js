@@ -2450,12 +2450,17 @@ async function start(role, issue, token, encodedKey) {
     menu.append(document.createElement('hr'));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
     // Signing out forgets the link on this phone, so it takes a second tap.
-    const out = menuItem('在这台设备上退出', () => {
+    const out = menuItem('在这台设备上退出（紧急脱险）', () => {
       if (out.dataset.armed) return signOut();
       out.dataset.armed = '1';
-      out.textContent = '确定退出？再点一次（需要重新打开链接才能进来）';
+      out.textContent = '确定退出？再点一次';
+      outNote.hidden = false;
     }, true);
-    menu.append(out);
+    const outNote = document.createElement('p');
+    outNote.className = 'note warn-note';
+    outNote.hidden = true;
+    outNote.textContent = '退出后这台手机上会清掉：保存的链接、进入密码、聊天记录缓存、没发出去的消息、我的心情，并关闭通知和角标。对方手机和服务器上的消息不受影响，到时间照常自动消失。之后要重新打开链接才能进来。表情包收藏会保留。';
+    menu.append(out, outNote);
     const info = document.createElement('p');
     info.className = 'note';
     info.textContent = '端到端加密：消息在手机上加密后才上传，只有你们两人的设备能解开。';
@@ -2582,8 +2587,18 @@ async function start(role, issue, token, encodedKey) {
   // ---------- PIN lock (this device only) ----------
 
   async function signOut() {
-    try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); localStorage.removeItem(outboxKey); } catch {}
-    cacheDelete(cacheKey).catch(() => {});
+    // Emergency exit: the conversation leaves the screen at once, before anything else.
+    closeMenu();
+    $('#messages').replaceChildren();
+    document.body.classList.add('veiled');
+    // Forget everything about the chat on this phone; keep only look (theme, font) and the version seen.
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('notes-') && ![THEME, FONT, 'notes-version', PUSH_ID, BADGE].includes(key)) localStorage.removeItem(key);
+      }
+      sessionStorage.clear();
+    } catch {}
+    await cacheDelete(cacheKey).catch(() => {});
     // Signed out = no more notifications or badge on this phone (waits at most 5 s for the network).
     if (localStorage.getItem(PUSH_ID) || localStorage.getItem(BADGE)) {
       setStatus('正在退出…', 'warn');
