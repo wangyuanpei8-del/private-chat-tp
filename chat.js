@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=62';
+} from './common.js?v=63';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -66,9 +66,11 @@ const SAVED_LINK = 'notes-link';
 const OUTBOX = 'notes-outbox:'; // + room: pictures still uploading, finished on the next open
 const THEME = 'notes-theme';
 const FONT = 'notes-font';
+const DEVICE = 'notes-device';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 63, date: '12月2日', items: ['电脑和手机同时登录同一个人时：手机退到后台不会再让对方以为你下线了（电脑还开着就算在线）', '电脑上 Tide 窗口被别的窗口挡住时算“没在看”：手机照常收到通知，对方也不会看到你在线', '电脑上可以把图片直接拖进聊天发送', '修好 Mac 上用中文/日文输入法时，按回车选字会把消息直接发出去的问题'] },
   { v: 62, date: '12月2日', items: ['修好 iPhone 上第一次打开表情面板时格子叠在一起的问题'] },
   { v: 61, date: '12月2日', items: ['表情面板里每个格子都一样大了：长图、宽图都完整缩在正方形格子里，不会再撑乱或被切掉'] },
   { v: 60, date: '12月2日', items: ['改心情后，自己的聊天里也会出现一行“我 把心情改成 …”，双方都能看到', '全面检查后修了两处小问题：紧急脱险的几秒里，聊天内容偶尔会重新闪出来；对方很多天前设的“一直显示”心情，提醒行会挂在聊天最上面（现在只显示 24 小时内改的）'] },
@@ -328,6 +330,14 @@ async function start(role, issue, token, encodedKey) {
   // "Looking at the page": visible, and not blurred since the last interaction.
   let attention = document.hasFocus() || document.visibilityState === 'visible';
   const focused = () => document.visibilityState === 'visible' && attention && !locked;
+  // Which device wrote the shared presence record (see beat). Random, kept on this device only.
+  const deviceId = (() => {
+    try {
+      let id = localStorage.getItem(DEVICE);
+      if (!id) localStorage.setItem(DEVICE, id = Math.random().toString(36).slice(2, 10));
+      return id;
+    } catch { return Math.random().toString(36).slice(2, 10); }
+  })();
   const atBottom = () => panel.scrollHeight - panel.scrollTop - panel.clientHeight < 120;
   const nameOf = who => names[who] || (who === role ? '我' : '对方');
   const jump = $('#jump');
@@ -511,7 +521,7 @@ async function start(role, issue, token, encodedKey) {
     try {
       const meta = JSON.parse(body.slice(PRESENCE.length, newline));
       if (meta.f !== 'a' && meta.f !== 'b') return null;
-      return { f: meta.f, cipher: body.slice(newline + 1).trim() };
+      return { f: meta.f, o: meta.o, d: meta.d, cipher: body.slice(newline + 1).trim() };
     } catch { return null; }
   }
 
@@ -547,6 +557,8 @@ async function start(role, issue, token, encodedKey) {
         }
       }
       for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
+      // My other device just marked me away while I'm looking here: say I'm here again.
+      if (myLatest.presence.o === 0 && myLatest.presence.d && myLatest.presence.d !== deviceId && focused()) beat(false);
     }
     if (fromServer) myOpensLoaded = true;
     const latest = newest(theirs);
@@ -569,9 +581,15 @@ async function start(role, issue, token, encodedKey) {
     try {
       const t = now();
       myOpens = myOpens.filter(x => t - x < 48 * HOUR).slice(-100);
-      const on = document.visibilityState === 'visible';
+      // Looking at the chat: on screen and in front. A computer's tab stays "visible" behind other
+      // windows; counting that as looking would skip the pushes to the phone.
+      const on = focused();
+      // Same person on two devices (computer + phone) shares one record: leaving one must not
+      // mark them away while the other, beating within the last minute, is still open.
+      const shared = myPresence && comments.get(myPresence);
+      if (!on && shared?.presence?.o === 1 && shared.presence.d && shared.presence.d !== deviceId && Date.now() - shared.updated < 65_000) return;
       // o: looking at the chat right now (plain, so the notify workflow can skip pushing to someone who is).
-      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0 }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens, mood: myMood });
+      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0, d: deviceId }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens, mood: myMood });
       let data = null;
       if (myPresence) {
         try {
@@ -2779,6 +2797,7 @@ async function start(role, issue, token, encodedKey) {
       locked = false;
       setTimeout(announceUpdate, 250);
       onAttention();
+      attentionBeat(); // looking again: the other side sees it at once
       return true;
     }, { forgot: true });
   }
@@ -2842,6 +2861,17 @@ async function start(role, issue, token, encodedKey) {
     }
   });
 
+  // On a computer: drop pictures from a folder onto the chat (one shows the preview first, like picking it).
+  const droppedImages = event => [...(event.dataTransfer?.files || [])].filter(file => file.type.startsWith('image/'));
+  $('#app').addEventListener('dragover', event => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault(); });
+  $('#app').addEventListener('drop', event => {
+    if (!event.dataTransfer?.types?.includes('Files')) return;
+    event.preventDefault();
+    if (locked) return;
+    const files = droppedImages(event);
+    files.slice(0, 9).forEach(file => sendImage(file, files.length === 1));
+  });
+
   form.addEventListener('submit', event => { event.preventDefault(); sendText(); });
   // Like a messenger app: sending keeps the keyboard up for the next message,
   // tapping or scrolling the conversation puts it away.
@@ -2858,7 +2888,8 @@ async function start(role, issue, token, encodedKey) {
   panel.addEventListener('touchstart', () => { if (typing()) draft.blur(); }, { passive: true });
   panel.addEventListener('mousedown', () => { if (typing() && matchMedia('(pointer: coarse)').matches) draft.blur(); });
   draft.addEventListener('keydown', event => {
-    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && !matchMedia('(pointer: coarse)').matches) {
+    // keyCode 229: Safari on a Mac reports the Enter that picks a Chinese/Japanese word as not composing.
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing && event.keyCode !== 229 && !matchMedia('(pointer: coarse)').matches) {
       event.preventDefault();
       sendText();
     }
@@ -2879,9 +2910,13 @@ async function start(role, issue, token, encodedKey) {
     if (focused()) poll();
     else schedule();
   }
-  const look = () => { if (!attention) { attention = true; onAttention(); } };
-  window.addEventListener('focus', () => { attention = true; onAttention(); });
-  window.addEventListener('blur', () => { attention = false; onAttention(); });
+  // A computer window coming to the front or going behind changes whether you're looking:
+  // tell the other side (settled for a moment, so quick switching sends one update).
+  let attentionTimer = 0;
+  const attentionBeat = () => { clearTimeout(attentionTimer); attentionTimer = setTimeout(() => beat(false), 1500); };
+  const look = () => { if (!attention) { attention = true; onAttention(); attentionBeat(); } };
+  window.addEventListener('focus', () => { attention = true; onAttention(); attentionBeat(); });
+  window.addEventListener('blur', () => { attention = false; onAttention(); attentionBeat(); });
   document.addEventListener('visibilitychange', () => {
     attention = document.visibilityState === 'visible';
     if (attention && hiddenSince && Date.now() - hiddenSince >= LOCK_AFTER) lock();
