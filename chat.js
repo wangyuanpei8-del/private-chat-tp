@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=48';
+} from './common.js?v=49';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 49, date: '12月2日', items: ['表情保存失败时会明确提示，不会再显示“已保存”', '发表情更省电：只记下用过的时间，不再重写全部表情', '500KB 以内的动图收藏后还会动；更大的会提示“存成了静态表情”'] },
   { v: 48, date: '12月2日', items: ['顶部的心情不会再把名字和“今天打开几次”挤掉：太长时只缩短心情，点对方名字那一行可以看完整的心情', '修好快速连点 😊 可能出现两个表情面板的问题'] },
   { v: 47, date: '12月2日', items: ['新增表情包：点输入框旁边的 😊 发表情；点 ＋ 从相册添加，或在聊天里长按图片 → 保存到这台设备的表情（长按表情可以置顶、删除）', '新增心情状态：点顶部自己那一行设置，对方会在你名字旁边看到'] },
   { v: 46, date: '12月2日', items: ['更新记录显示版本号，标题里能看到当前是哪一版', '更新更及时：新版本安装时一定拿最新的页面，不会被旧页面耽搁'] },
@@ -1491,21 +1492,36 @@ async function start(role, issue, token, encodedKey) {
   // Kept in this phone's IndexedDB; a sent sticker travels inside the normal encrypted message,
   // so the other side needs nothing installed, and nothing is left behind when the chat expires.
 
-  const STICKERS = 'stickers:v1';
-  const STICKER_GIF_MAX = 200 * 1024; // a GIF this small is kept as is, so it still moves
+  // Each picture is its own record ('sticker:<id>'); a small index holds order, pins and last use,
+  // so sending one sticker rewrites a few hundred bytes, not the whole collection.
+  const STICKER_INDEX = 'stickers:index';
+  const STICKER_GIF_MAX = 500 * 1024; // a GIF up to this size is kept as is, so it still moves
   const STICKER_BUDGET = 40 * 1024;    // one comment: a sticker goes out about as fast as a text
-  let stickers = null; // [{ id, type, data (ArrayBuffer), w, h, pinned, used, added }]
+  let stickers = null; // [{ id, hash, type, w, h, pinned, used, added, data (ArrayBuffer, not in the index) }]
   const stickerUrls = new Map();
   const stickerButton = $('#stickers');
 
   async function loadStickers() {
-    if (!stickers) {
-      const saved = await cacheGet(STICKERS).catch(() => null);
-      stickers = Array.isArray(saved) ? saved.filter(s => s?.data && s.type) : [];
-    }
+    if (stickers) return stickers;
+    let index = await cacheGet(STICKER_INDEX).catch(() => null);
+    if (!Array.isArray(index)) index = await migrateStickers();
+    const loaded = await Promise.all(index.map(async s => ({ ...s, data: await cacheGet('sticker:' + s.id).catch(() => null) })));
+    stickers = loaded.filter(s => s.data && s.type);
     return stickers;
   }
-  const saveStickers = () => cacheSet(STICKERS, stickers).catch(() => showError('表情没保存成功，手机空间可能不够'));
+  // v47–v48 kept every picture in one record ('stickers:v1').
+  async function migrateStickers() {
+    const old = await cacheGet('stickers:v1').catch(() => null);
+    if (!Array.isArray(old) || !old.length) return [];
+    const kept = old.filter(s => s?.data && s.type);
+    for (const s of kept) await cacheSet('sticker:' + s.id, s.data);
+    const index = kept.map(({ data, ...rest }) => rest);
+    await cacheSet(STICKER_INDEX, index);
+    cacheDelete('stickers:v1').catch(() => {});
+    return index;
+  }
+  // Rejects when the phone could not store it: callers undo and say so, never claim it was saved.
+  const saveStickerIndex = () => cacheSet(STICKER_INDEX, stickers.map(({ data, ...rest }) => rest));
   function stickerUrl(sticker) {
     if (!stickerUrls.has(sticker.id)) stickerUrls.set(sticker.id, URL.createObjectURL(new Blob([sticker.data], { type: sticker.type })));
     return stickerUrls.get(sticker.id);
@@ -1517,6 +1533,7 @@ async function start(role, issue, token, encodedKey) {
     const { width, height } = picture; // read now: a closed ImageBitmap reports 0
     const done = () => { picture.close?.(); if (picture.src?.startsWith('blob:')) URL.revokeObjectURL(picture.src); };
     if (blob.type === 'image/gif' && blob.size <= STICKER_GIF_MAX) { done(); return { blob, w: width, h: height }; }
+    const flattened = blob.type === 'image/gif'; // too big to keep moving: becomes a still sticker
     const canvas = document.createElement('canvas');
     const context = canvas.getContext('2d', { willReadFrequently: true });
     let alpha = null, out = null;
@@ -1538,7 +1555,7 @@ async function start(role, issue, token, encodedKey) {
     canvas.width = 0;
     done();
     if (!out) throw new Error('encode failed');
-    return { blob: out, ...size };
+    return { blob: out, ...size, flattened };
   }
 
   async function addSticker(blob) {
@@ -1548,8 +1565,18 @@ async function start(role, issue, token, encodedKey) {
       const hash = toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', data)));
       await loadStickers();
       if (stickers.some(s => s.hash === hash)) { setStatus('已经在表情里了', 'ok'); return; }
-      stickers.push({ id: hash.slice(0, 12), hash, type: made.blob.type, data, w: made.w, h: made.h, pinned: false, used: 0, added: Date.now() });
-      await saveStickers();
+      const sticker = { id: hash.slice(0, 12), hash, type: made.blob.type, w: made.w, h: made.h, pinned: false, used: 0, added: Date.now() };
+      try {
+        await cacheSet('sticker:' + sticker.id, data);
+        stickers.push({ ...sticker, data });
+        await saveStickerIndex();
+      } catch {
+        stickers = stickers.filter(s => s.id !== sticker.id);
+        cacheDelete('sticker:' + sticker.id).catch(() => {});
+        showError('表情没保存成功，手机空间可能不够');
+        return;
+      }
+      if (made.flattened) showError(`这张动图太大（${Math.round(blob.size / 1024)}KB），存成了静态表情`);
       setStatus('已保存到表情', 'ok');
       if (menu?.classList.contains('sticker-panel')) openStickers();
     } catch {
@@ -1559,7 +1586,7 @@ async function start(role, issue, token, encodedKey) {
 
   async function sendSticker(sticker) {
     sticker.used = Date.now();
-    saveStickers();
+    saveStickerIndex().catch(() => {}); // only the order of 最近用过; the sticker itself is safe
     const blob = new Blob([sticker.data], { type: sticker.type });
     const img = { blob, w: sticker.w, h: sticker.h };
     // A big GIF takes several comments: a tiny blurred copy goes first, like a photo.
@@ -1629,14 +1656,18 @@ async function start(role, issue, token, encodedKey) {
       panelBox.querySelectorAll('.sticker-cell').forEach(b => b.toggleAttribute('data-selected', b.dataset.id === sticker?.id));
       actions.hidden = !sticker;
       if (!sticker) return;
-      const pin = menuItem(sticker.pinned ? '取消置顶' : '置顶', () => { sticker.pinned = !sticker.pinned; saveStickers(); openStickers(); });
+      const pin = menuItem(sticker.pinned ? '取消置顶' : '置顶', async () => {
+        sticker.pinned = !sticker.pinned;
+        try { await saveStickerIndex(); } catch { sticker.pinned = !sticker.pinned; showError('没保存成功，请再试一次'); }
+        openStickers();
+      });
       let armedDelete = false;
       const remove = menuItem('删除', () => {
         if (!armedDelete) { armedDelete = true; remove.textContent = '确定删除？'; return; }
         stickers = stickers.filter(s => s !== sticker);
         URL.revokeObjectURL(stickerUrls.get(sticker.id) || '');
         stickerUrls.delete(sticker.id);
-        saveStickers();
+        saveStickerIndex().then(() => cacheDelete('sticker:' + sticker.id)).catch(() => showError('没删除成功，请再试一次'));
         openStickers();
       }, true);
       const cancel = menuItem('取消', () => select(null));
