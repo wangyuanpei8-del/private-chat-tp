@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=57';
+} from './common.js?v=58';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 58, date: '12月2日', items: ['设置里新增“复制我的链接”：重新添加主屏幕或换手机前，先复制下来，之后粘贴就能进来'] },
   { v: 57, date: '12月2日', items: ['来消息的通知改成“New wave”'] },
   { v: 56, date: '12月2日', items: ['App 正式改名 Tide，换上新图标', '主屏幕上的名字和图标要删掉旧图标、重新“添加到主屏幕”才会更新'] },
   { v: 55, date: '12月2日', items: ['对方改了心情，聊天里会出现一行小字提醒（比如“xx 把心情改成 🍜 饿了 · 15:58”），点一下能看完整心情', '这行提醒只在自己手机上显示，不会多发请求；心情消失后提醒也会消失'] },
@@ -2482,6 +2483,14 @@ async function start(role, issue, token, encodedKey) {
       const on = !!localStorage.getItem(BADGE);
       menu.append(toggleItem('图标角标', on, () => { closeMenu(); toggleBadge(!on); }));
     }
+    // My own link, for re-adding the home-screen icon or moving to a new phone. It holds the key: never share it.
+    const copy = menuItem('复制我的链接（重新添加或换手机用）', () => {
+      const full = location.origin + location.pathname + location.search + location.hash;
+      navigator.clipboard.writeText(full).then(() => {
+        copy.textContent = '已复制。只存在自己备忘录里，别发给任何人';
+      }, () => { copy.textContent = '复制失败，再点一次试试'; });
+    });
+    menu.append(copy);
     menu.append(document.createElement('hr'));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
     // Signing out forgets the link on this phone, so it takes a second tap.
