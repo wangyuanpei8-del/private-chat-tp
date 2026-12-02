@@ -15,14 +15,14 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=46">
+  <link rel="stylesheet" href="chat.css?v=47">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=46"></script>
+  <script type="module" src="chat.js?v=47"></script>
 </head>
 <body>
   <main id="app">
@@ -61,6 +61,9 @@
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="14" rx="2.5"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17 5-4.5 3.5 3 3-2.5 4.5 4"/></svg>
       </button>
       <input id="file" type="file" accept="image/*" hidden>
+      <button id="stickers" class="icon" type="button" aria-label="表情" aria-haspopup="dialog" aria-expanded="false">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.2c.9 1.3 2.1 1.9 3.5 1.9s2.6-.6 3.5-1.9"/><circle cx="9.2" cy="10" r=".9" fill="currentColor" stroke="none"/><circle cx="14.8" cy="10" r=".9" fill="currentColor" stroke="none"/></svg>
+      </button>
       <label class="visually-hidden" for="draft">消息</label>
       <textarea id="draft" rows="1" maxlength="4000" placeholder="发送消息…" autocomplete="off" spellcheck="false" enterkeyhint="send"></textarea>
       <button id="send" type="submit">发送</button>
