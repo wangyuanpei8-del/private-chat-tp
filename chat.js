@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=46';
+} from './common.js?v=47';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 47, date: '12月2日', items: ['新增表情包：点输入框旁边的 😊 发表情；点 ＋ 从相册添加，或在聊天里长按图片 → 保存到这台设备的表情（长按表情可以置顶、删除）', '新增心情状态：点顶部自己那一行设置，对方会在你名字旁边看到'] },
   { v: 46, date: '12月2日', items: ['更新记录显示版本号，标题里能看到当前是哪一版', '更新更及时：新版本安装时一定拿最新的页面，不会被旧页面耽搁'] },
   { v: 45, date: '12月2日', items: ['修好偶尔刚收到的消息闪一下又消失', '发图更快：图片各段真正同时上传，某段失败也不会重复上传', '在这台设备上退出后，不会再收到通知和角标'] },
   { v: 44, date: '12月2日', items: ['新消息一到马上显示，不再等旧图片补完', '对方看图后标已读不再把整张图重新上传，国内更省流量、更快', '连发几张图时，中间发的文字不会被图片挤慢', '很久没发出去的消息会显示“未送达”，可以重发或删除，不会悄悄丢掉'] },
@@ -293,7 +294,10 @@ async function start(role, issue, token, encodedKey) {
   let myPresence = null;    // id of my presence comment
   let myOpens = [];         // times I opened the chat (last two days)
   let myOpensLoaded = false;
-  let otherPresence = null; // { seen, on, opens }
+  let otherPresence = null; // { seen, on, opens, mood }
+  // My mood: { e: emoji, t: short text, until: ms (0 = keep), at: when set }. Travels in my presence comment.
+  const moodKey = 'notes-mood:' + repo + ':' + issue + ':' + role;
+  let myMood = (() => { try { return JSON.parse(localStorage.getItem(moodKey)) || null; } catch { return null; } })();
   const presenceCache = new Map();
   let beating = false, beatAgain = false;
   let hiddenSince = document.visibilityState === 'visible' ? 0 : 1;
@@ -337,6 +341,13 @@ async function start(role, issue, token, encodedKey) {
     const who = document.createElement('b');
     who.textContent = nameOf(other);
     tagline.replaceChildren(who);
+    const theirMood = moodText(otherPresence?.mood);
+    if (theirMood) {
+      const mood = document.createElement('span');
+      mood.className = 'mood';
+      mood.textContent = theirMood;
+      tagline.append(mood);
+    }
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
     // Their presence gets a line of its own so it is never cut off.
@@ -346,13 +357,100 @@ async function start(role, issue, token, encodedKey) {
     // My own line: my name and how many times I opened the chat today.
     const self = $('#self');
     const mine = myOpens.filter(x => sameDay(x, now())).length;
-    self.textContent = `我 ${nameOf(role)}` + (mine ? ` · 今天打开 ${mine} 次` : '');
+    const myText = moodText(myMood);
+    self.textContent = `我 ${nameOf(role)}` + (myText ? ` · ${myText}` : '') + (mine ? ` · 今天打开 ${mine} 次` : '');
+    if (!myText) {
+      const hint = document.createElement('span');
+      hint.className = 'add-mood';
+      hint.textContent = ' · ＋心情';
+      self.append(hint);
+    }
     self.hidden = false;
   }
 
   // ---------- presence (last online, opens today) ----------
 
   const sameDay = (x, y) => new Date(x).toDateString() === new Date(y).toDateString();
+
+  // A mood shows while it lasts: 24 hours, or until cleared when kept.
+  function moodText(mood) {
+    if (!mood || typeof mood !== 'object' || (mood.until && now() > mood.until)) return '';
+    const e = typeof mood.e === 'string' ? mood.e.slice(0, 16) : '';
+    const t = typeof mood.t === 'string' ? mood.t.slice(0, 10) : '';
+    return [e, t].filter(Boolean).join(' ');
+  }
+
+  function setMood(mood) {
+    myMood = mood || { at: now() }; // a cleared mood keeps its time, so my other phone clears too
+    try { localStorage.setItem(moodKey, JSON.stringify(myMood)); } catch {}
+    updateHeader();
+    beat(false); // out now, not at the next heartbeat
+  }
+
+  const MOODS = ['😊', '🥰', '😴', '🍜', '💼', '📚', '🏃', '🎮', '🎧', '🛀', '✈️', '🤒', '😭', '😡', '🤔', '🫠', '🥳', '💤'];
+  function openMood() {
+    closeMenu();
+    const current = moodText(myMood) ? myMood : null;
+    let emoji = current?.e || '', keep = Boolean(current && !current.until);
+    menu = document.createElement('div');
+    menu.className = 'popover settings mood-picker';
+    menu.style.width = 'min(19rem, calc(100% - 16px))';
+    const grid = document.createElement('div');
+    grid.className = 'mood-grid';
+    const buttons = MOODS.map(value => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = value;
+      button.addEventListener('click', () => { emoji = emoji === value ? '' : value; paint(); });
+      return button;
+    });
+    grid.append(...buttons);
+    const input = document.createElement('input');
+    input.maxLength = 10;
+    input.placeholder = '说一句（可不填，最多 10 个字）';
+    input.value = current?.t || '';
+    const choice = (label, value) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'choice';
+      button.textContent = label;
+      button.addEventListener('click', () => { keep = value; paint(); });
+      return button;
+    };
+    const day = choice('24 小时后消失', false), always = choice('一直显示', true);
+    const paint = () => {
+      buttons.forEach(b => b.setAttribute('aria-pressed', String(b.textContent === emoji)));
+      day.setAttribute('aria-pressed', String(!keep));
+      always.setAttribute('aria-pressed', String(keep));
+    };
+    const durations = document.createElement('div');
+    durations.className = 'row';
+    durations.append(day, always);
+    const save = document.createElement('button');
+    save.type = 'button';
+    save.textContent = '保存';
+    save.addEventListener('click', () => {
+      const text = input.value.trim().slice(0, 10);
+      closeMenu();
+      if (!emoji && !text) return setMood(null);
+      setMood({ e: emoji, t: text, until: keep ? 0 : now() + 24 * HOUR, at: now() });
+    });
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'choice';
+    clear.textContent = '清除';
+    clear.addEventListener('click', () => { closeMenu(); setMood(null); });
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    actions.append(clear, save);
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = '对方会在顶部你的名字旁边看到。';
+    menu.append(grid, input, durations, actions, note);
+    paint();
+    placeMenu(menu, $('#self'), false);
+  }
+  $('#self').addEventListener('click', openMood);
 
   function presenceText() {
     const p = otherPresence;
@@ -402,6 +500,11 @@ async function start(role, issue, token, encodedKey) {
       for (const c of mine) {
         const data = await openPresence(c);
         if (Array.isArray(data?.opens)) myOpens = [...new Set([...data.opens.filter(Number.isFinite), ...myOpens])].sort((a, b) => a - b);
+        // Set on another phone more recently: take it (a cleared mood is just { at }).
+        if (data?.mood && typeof data.mood === 'object' && data.mood.at > (myMood?.at || 0)) {
+          myMood = data.mood;
+          try { localStorage.setItem(moodKey, JSON.stringify(myMood)); } catch {}
+        }
       }
       for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
     }
@@ -409,7 +512,7 @@ async function start(role, issue, token, encodedKey) {
     const latest = newest(theirs);
     if (latest) {
       const data = await openPresence(latest);
-      if (data) otherPresence = { seen: latest.updated, on: !!data.on, opens: Array.isArray(data.opens) ? data.opens.filter(Number.isFinite) : [] };
+      if (data) otherPresence = { seen: latest.updated, on: !!data.on, opens: Array.isArray(data.opens) ? data.opens.filter(Number.isFinite) : [], mood: data.mood || null };
     }
     updateHeader();
   }
@@ -424,7 +527,7 @@ async function start(role, issue, token, encodedKey) {
       myOpens = myOpens.filter(x => t - x < 48 * HOUR).slice(-100);
       const on = document.visibilityState === 'visible';
       // o: looking at the chat right now (plain, so the notify workflow can skip pushing to someone who is).
-      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0 }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens });
+      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0 }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens, mood: myMood });
       let data = null;
       if (myPresence) {
         try {
@@ -940,6 +1043,7 @@ async function start(role, issue, token, encodedKey) {
       const payload = { text: typeof header.text === 'string' ? header.text : '', reply: header.reply || null };
       if (header.img && data.length) payload.img = { blob: new Blob([data], { type: header.img.type || 'image/jpeg' }), w: header.img.w, h: header.img.h };
       if (payload.img && header.swap === 1) payload.swap = true;
+      if (payload.img && header.sticker === 1) payload.sticker = true;
       return payload;
     } catch {
       return null;
@@ -1033,7 +1137,7 @@ async function start(role, issue, token, encodedKey) {
   function snippetOf(message) {
     if (!message.payload) return '';
     const text = message.payload.text.replace(/\s+/g, ' ').trim();
-    return (message.payload.img ? '[图片] ' : '') + (text.length > 60 ? text.slice(0, 60) + '…' : text);
+    return (message.payload.sticker ? '[表情] ' : message.payload.img ? '[图片] ' : '') + (text.length > 60 ? text.slice(0, 60) + '…' : text);
   }
 
   function queue(payload) {
@@ -1064,6 +1168,7 @@ async function start(role, issue, token, encodedKey) {
         const header = { text: p.payload.text };
         if (p.payload.reply) header.reply = p.payload.reply;
         if (p.payload.swap) header.swap = 1;
+        if (p.payload.sticker) header.sticker = 1;
         let data;
         if (p.payload.img) {
           header.img = { type: p.payload.img.blob.type, w: p.payload.img.w, h: p.payload.img.h };
@@ -1362,6 +1467,213 @@ async function start(role, issue, token, encodedKey) {
     return { blob, ...size };
   }
 
+  // ---------- stickers (saved on this device only) ----------
+  // Kept in this phone's IndexedDB; a sent sticker travels inside the normal encrypted message,
+  // so the other side needs nothing installed, and nothing is left behind when the chat expires.
+
+  const STICKERS = 'stickers:v1';
+  const STICKER_GIF_MAX = 200 * 1024; // a GIF this small is kept as is, so it still moves
+  const STICKER_BUDGET = 40 * 1024;    // one comment: a sticker goes out about as fast as a text
+  let stickers = null; // [{ id, type, data (ArrayBuffer), w, h, pinned, used, added }]
+  const stickerUrls = new Map();
+  const stickerButton = $('#stickers');
+
+  async function loadStickers() {
+    if (!stickers) {
+      const saved = await cacheGet(STICKERS).catch(() => null);
+      stickers = Array.isArray(saved) ? saved.filter(s => s?.data && s.type) : [];
+    }
+    return stickers;
+  }
+  const saveStickers = () => cacheSet(STICKERS, stickers).catch(() => showError('表情没保存成功，手机空间可能不够'));
+  function stickerUrl(sticker) {
+    if (!stickerUrls.has(sticker.id)) stickerUrls.set(sticker.id, URL.createObjectURL(new Blob([sticker.data], { type: sticker.type })));
+    return stickerUrls.get(sticker.id);
+  }
+
+  // Not the photo path: no white background (transparency stays), small, original shape.
+  async function makeSticker(blob) {
+    const picture = await loadPicture(blob);
+    const { width, height } = picture; // read now: a closed ImageBitmap reports 0
+    const done = () => { picture.close?.(); if (picture.src?.startsWith('blob:')) URL.revokeObjectURL(picture.src); };
+    if (blob.type === 'image/gif' && blob.size <= STICKER_GIF_MAX) { done(); return { blob, w: width, h: height }; }
+    const canvas = document.createElement('canvas');
+    const context = canvas.getContext('2d', { willReadFrequently: true });
+    let alpha = null, out = null;
+    for (const [max, quality] of [[360, .82], [300, .76], [240, .7], [180, .65]]) {
+      const scale = Math.min(1, max / Math.max(width, height));
+      canvas.width = Math.max(1, Math.round(width * scale));
+      canvas.height = Math.max(1, Math.round(height * scale));
+      context.clearRect(0, 0, canvas.width, canvas.height);
+      context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+      if (alpha === null) {
+        const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+        alpha = false;
+        for (let i = 3; i < pixels.length; i += 4) if (pixels[i] < 250) { alpha = true; break; }
+      }
+      out = await new Promise(resolve => canvas.toBlob(resolve, alpha ? 'image/png' : 'image/jpeg', quality));
+      if (out && out.size <= STICKER_BUDGET) break;
+    }
+    const size = { w: canvas.width, h: canvas.height };
+    canvas.width = 0;
+    done();
+    if (!out) throw new Error('encode failed');
+    return { blob: out, ...size };
+  }
+
+  async function addSticker(blob) {
+    try {
+      const made = await makeSticker(blob);
+      const data = await made.blob.arrayBuffer();
+      const hash = toBase64(new Uint8Array(await crypto.subtle.digest('SHA-256', data)));
+      await loadStickers();
+      if (stickers.some(s => s.hash === hash)) { setStatus('已经在表情里了', 'ok'); return; }
+      stickers.push({ id: hash.slice(0, 12), hash, type: made.blob.type, data, w: made.w, h: made.h, pinned: false, used: 0, added: Date.now() });
+      await saveStickers();
+      setStatus('已保存到表情', 'ok');
+      if (menu?.classList.contains('sticker-panel')) openStickers();
+    } catch {
+      showError('这张图片做不成表情，换一张试试');
+    }
+  }
+
+  async function sendSticker(sticker) {
+    sticker.used = Date.now();
+    saveStickers();
+    const blob = new Blob([sticker.data], { type: sticker.type });
+    const img = { blob, w: sticker.w, h: sticker.h };
+    // A big GIF takes several comments: a tiny blurred copy goes first, like a photo.
+    if (blob.size > 40000) img.thumb = await stickerThumb(blob).catch(() => undefined);
+    queue({ text: '', img, sticker: true, reply: takeReply() });
+  }
+
+  async function stickerThumb(blob) {
+    const picture = await loadPicture(blob);
+    const scale = 40 / Math.max(picture.width, picture.height);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(picture.width * scale));
+    canvas.height = Math.max(1, Math.round(picture.height * scale));
+    const context = canvas.getContext('2d');
+    context.fillStyle = '#fff';
+    context.fillRect(0, 0, canvas.width, canvas.height);
+    context.drawImage(picture, 0, 0, canvas.width, canvas.height);
+    picture.close?.();
+    if (picture.src?.startsWith('blob:')) URL.revokeObjectURL(picture.src);
+    return canvas.toDataURL('image/jpeg', .5);
+  }
+
+  // The panel: recently used on top, then all (pinned first), ＋ 添加 last. Tap sends; long-press to pin or delete.
+  async function openStickers() {
+    const wasOpen = menu?.classList.contains('sticker-panel');
+    closeMenu();
+    await loadStickers();
+    const panelBox = document.createElement('div');
+    panelBox.className = 'popover sticker-panel';
+    menu = panelBox;
+    stickerButton.setAttribute('aria-expanded', 'true');
+    let selected = null;
+    const actions = document.createElement('div');
+    actions.className = 'sticker-actions';
+    actions.hidden = true;
+    const cell = sticker => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'sticker-cell';
+      button.dataset.id = sticker.id;
+      if (sticker.pinned) button.dataset.pinned = 'true';
+      const img = new Image();
+      img.src = stickerUrl(sticker);
+      img.alt = '表情';
+      img.draggable = false;
+      button.append(img);
+      let timer = null, long = false;
+      button.addEventListener('pointerdown', () => {
+        long = false;
+        timer = setTimeout(() => { long = true; select(sticker); }, 450);
+      });
+      for (const type of ['pointerup', 'pointerleave', 'pointercancel']) button.addEventListener(type, () => clearTimeout(timer));
+      button.addEventListener('contextmenu', event => { event.preventDefault(); select(sticker); });
+      button.addEventListener('click', () => {
+        if (long) return;
+        if (selected) { select(null); return; }
+        closeMenu();
+        sendSticker(sticker);
+      });
+      return button;
+    };
+    const select = sticker => {
+      selected = sticker;
+      panelBox.querySelectorAll('.sticker-cell').forEach(b => b.toggleAttribute('data-selected', b.dataset.id === sticker?.id));
+      actions.hidden = !sticker;
+      if (!sticker) return;
+      const pin = menuItem(sticker.pinned ? '取消置顶' : '置顶', () => { sticker.pinned = !sticker.pinned; saveStickers(); openStickers(); });
+      let armedDelete = false;
+      const remove = menuItem('删除', () => {
+        if (!armedDelete) { armedDelete = true; remove.textContent = '确定删除？'; return; }
+        stickers = stickers.filter(s => s !== sticker);
+        URL.revokeObjectURL(stickerUrls.get(sticker.id) || '');
+        stickerUrls.delete(sticker.id);
+        saveStickers();
+        openStickers();
+      }, true);
+      const cancel = menuItem('取消', () => select(null));
+      actions.replaceChildren(pin, remove, cancel);
+    };
+    const section = (title, list) => {
+      const heading = document.createElement('p');
+      heading.className = 'note';
+      heading.textContent = title;
+      const grid = document.createElement('div');
+      grid.className = 'sticker-grid';
+      grid.append(...list.map(cell));
+      return [heading, grid];
+    };
+    const body = document.createElement('div');
+    body.className = 'sticker-body';
+    const recent = stickers.filter(s => s.used).sort((x, y) => y.used - x.used).slice(0, 8);
+    if (recent.length && stickers.length > 8) body.append(...section('最近用过', recent));
+    const all = [...stickers].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || y.added - x.added);
+    const [heading, grid] = section('我的表情', all);
+    const add = document.createElement('button');
+    add.type = 'button';
+    add.className = 'sticker-cell add';
+    add.textContent = '＋ 添加';
+    const file = document.createElement('input');
+    file.type = 'file';
+    file.accept = 'image/*';
+    file.multiple = true;
+    file.hidden = true;
+    add.addEventListener('click', () => file.click());
+    file.addEventListener('change', async () => {
+      const files = [...file.files];
+      file.value = '';
+      for (const picked of files) {
+        // Read into memory first: iPhone can lose access to a picked file once the input resets.
+        try { await addSticker(new Blob([await picked.arrayBuffer()], { type: picked.type || 'image/jpeg' })); } catch { showError('这张图片读不了，换一张试试'); }
+      }
+    });
+    grid.append(add, file);
+    body.append(heading, grid);
+    if (!stickers.length) {
+      const hint = document.createElement('p');
+      hint.className = 'note';
+      hint.textContent = '点 ＋ 从相册添加；或者在聊天里长按图片 → 保存到这台设备的表情。表情只存在这台手机里。';
+      body.append(hint);
+    }
+    panelBox.append(actions, body);
+    $('#app').append(panelBox);
+    // Just above the input bar, full width.
+    const appBox = $('#app').getBoundingClientRect();
+    panelBox.style.left = '8px';
+    panelBox.style.right = '8px';
+    panelBox.style.bottom = Math.round(appBox.bottom - form.getBoundingClientRect().top + 6) + 'px';
+    if (wasOpen) panelBox.style.animation = 'none';
+  }
+  stickerButton.addEventListener('click', () => {
+    if (menu?.classList.contains('sticker-panel')) { closeMenu(); return; }
+    openStickers();
+  });
+
   // ---------- reply ----------
 
   function setReply(message) {
@@ -1500,6 +1812,20 @@ async function start(role, issue, token, encodedKey) {
         label.textContent = '🔒 发一张图解锁';
         label.addEventListener('click', event => { event.stopPropagation(); fileInput.click(); });
         bubble.append(img, label);
+      } else if (payload.sticker) {
+        // A sticker: no bubble, its own shape, transparency kept.
+        bubble.classList.add('sticker');
+        if (!view.img) {
+          view.url = URL.createObjectURL(payload.img.blob);
+          view.img = new Image();
+          view.img.src = view.url;
+          view.img.alt = '表情';
+          view.img.decoding = 'async';
+          view.img.className = payload.img.w >= payload.img.h ? 'wide' : 'tall';
+          if (payload.img.w && payload.img.h) view.img.style.aspectRatio = `${payload.img.w} / ${payload.img.h}`;
+          view.img.addEventListener('load', () => { if (pinned) scrollToBottom(); });
+        }
+        bubble.append(view.img);
       } else if (payload.img) {
         bubble.classList.add('has-image');
         if (!view.img) {
@@ -1608,8 +1934,9 @@ async function start(role, issue, token, encodedKey) {
     let lastDay = '';
     // 换图: a swap picture unlocks once the person it was sent to sends any picture after it.
     const lastImage = { a: 0, b: 0 };
-    for (const m of all) if (m.payload?.img) lastImage[m.from] = Math.max(lastImage[m.from], m.sentAt);
+    for (const m of all) if (m.payload?.img && !m.payload.sticker) lastImage[m.from] = Math.max(lastImage[m.from], m.sentAt);
     for (const m of all) {
+      // Stickers don't count as a picture sent back.
       const answered = m.payload?.swap && lastImage[m.from === 'a' ? 'b' : 'a'] >= m.sentAt; // same second counts: times are whole seconds
       m.swapState = !m.payload?.swap ? '' : answered ? 'done' : m.from === role ? 'waiting' : 'locked';
     }
@@ -1670,6 +1997,7 @@ async function start(role, issue, token, encodedKey) {
     menu?.remove();
     menu = null;
     more.setAttribute('aria-expanded', 'false');
+    $('#stickers').setAttribute('aria-expanded', 'false');
   }
 
   function placeMenu(element, anchor, alignRight) {
@@ -1723,8 +2051,9 @@ async function start(role, issue, token, encodedKey) {
         navigator.clipboard?.writeText(m.payload.text).catch(() => showError('复制失败'));
       }));
     }
-    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
-    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
+    if (m.payload.img && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
+    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('保存到这台设备的表情', () => { closeMenu(); addSticker(m.payload.img.blob); }));
+    if (m.payload.img && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
     if (mine) {
       menu.append(menuItem(armed === m.key ? '确定撤回？再点一次' : '撤回', () => {
         if (armed !== m.key) {
@@ -1800,7 +2129,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   document.addEventListener('pointerdown', event => {
-    if (menu && !menu.contains(event.target) && event.target !== more && !more.contains(event.target)) {
+    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self')) {
       closeMenu();
       if (armed) { armed = null; render(); }
     }
