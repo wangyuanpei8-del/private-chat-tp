@@ -389,10 +389,12 @@ main::before {
 .bubble.sticker img.wide { width: 8rem; }
 .bubble.sticker img.tall { height: 8rem; }
 .sticker-panel { position: absolute; max-height: min(22rem, 48dvh); display: flex; flex-direction: column; padding: .3rem; }
-.sticker-body { overflow-y: auto; overscroll-behavior: contain; }
+.sticker-body { overflow-y: auto; overscroll-behavior: contain; container-type: inline-size; }
 .sticker-panel .note { padding: .35rem .4rem .2rem; }
-.sticker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .35rem; padding: .2rem .2rem .4rem; }
-#app .sticker-panel .sticker-cell { min-height: 0; width: 100%; aspect-ratio: 1; overflow: hidden; padding: .3rem; border-radius: .7rem; display: grid; place-items: center; background: color-mix(in srgb, var(--text) 5%, transparent) !important; border: 2px solid transparent; box-shadow: none !important; text-shadow: none !important; color: var(--muted); font-size: .8rem; font-weight: 500; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
+/* Rows get a fixed height from the panel width (4 columns, 3 gaps, .4rem padding): iPhone Safari sized
+   aspect-ratio cells wrongly on first open and stacked rows on top of each other. */
+.sticker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: calc((100cqw - 1.45rem) / 4); gap: .35rem; padding: .2rem .2rem .4rem; }
+#app .sticker-panel .sticker-cell { min-height: 0; width: 100%; height: 100%; overflow: hidden; padding: .3rem; border-radius: .7rem; display: grid; place-items: center; background: color-mix(in srgb, var(--text) 5%, transparent) !important; border: 2px solid transparent; box-shadow: none !important; text-shadow: none !important; color: var(--muted); font-size: .8rem; font-weight: 500; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .sticker-cell img { position: absolute; inset: .3rem; width: calc(100% - .6rem); height: calc(100% - .6rem); object-fit: contain; pointer-events: none; }
 .sticker-cell[data-pinned]::after { content: "📌"; position: absolute; top: .1rem; right: .15rem; font-size: .65rem; }
 .sticker-cell { position: relative; }
