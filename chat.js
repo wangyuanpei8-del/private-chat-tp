@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=64';
+} from './common.js?v=65';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -74,6 +74,7 @@ const DEVICE = 'notes-device';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 65, date: '12月3日', items: ['修好用拼音输入时，字还没选完就点“发送”，之后输入框打不进字的问题'] },
   { v: 64, date: '12月2日', items: ['打字时键盘弹起，顶部对方的头像、心情和在线状态也会一直留在屏幕上'] },
   { v: 63, date: '12月2日', items: ['电脑和手机同时登录同一个人时：手机退到后台不会再让对方以为你下线了（电脑还开着就算在线）', '电脑上 Tide 窗口被别的窗口挡住时算“没在看”：手机照常收到通知，对方也不会看到你在线', '电脑上可以把图片直接拖进聊天发送', '修好 Mac 上用中文/日文输入法时，按回车选字会把消息直接发出去的问题'] },
   { v: 62, date: '12月2日', items: ['修好 iPhone 上第一次打开表情面板时格子叠在一起的问题'] },
@@ -1380,13 +1381,23 @@ async function start(role, issue, token, encodedKey) {
     if (pending.size) { await rebuild(); render(); }
   }
 
+  // Pinyin / kana still being picked when 发送 is tapped: emptying the box under the keyboard's
+  // half-finished word left iPhone's keyboard typing into nothing. Finish the word first (a quick
+  // blur and focus, only in that case), then send and empty the box.
+  let composing = false;
+  draft.addEventListener('compositionstart', () => { composing = true; });
+  draft.addEventListener('compositionend', () => { composing = false; });
   function sendText() {
+    const refocus = composing && document.activeElement === draft;
+    if (refocus) { draft.blur(); composing = false; }
     const text = draft.value.trim();
-    if (!text) return;
+    if (!text) { if (refocus) draft.focus({ preventScroll: true }); return; }
     showError('');
     queue({ text, reply: takeReply() });
     draft.value = '';
+    draft.setSelectionRange?.(0, 0); // caret back at the start of the empty box
     resize();
+    if (refocus) draft.focus({ preventScroll: true }); // still inside the tap: the keyboard stays
   }
 
   // A picked photo is shown first, with a mirror switch: front-camera selfies come out flipped
