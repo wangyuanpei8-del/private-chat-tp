@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=47';
+} from './common.js?v=48';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 48, date: '12月2日', items: ['顶部的心情不会再把名字和“今天打开几次”挤掉：太长时只缩短心情，点对方名字那一行可以看完整的心情', '修好快速连点 😊 可能出现两个表情面板的问题'] },
   { v: 47, date: '12月2日', items: ['新增表情包：点输入框旁边的 😊 发表情；点 ＋ 从相册添加，或在聊天里长按图片 → 保存到这台设备的表情（长按表情可以置顶、删除）', '新增心情状态：点顶部自己那一行设置，对方会在你名字旁边看到'] },
   { v: 46, date: '12月2日', items: ['更新记录显示版本号，标题里能看到当前是哪一版', '更新更及时：新版本安装时一定拿最新的页面，不会被旧页面耽搁'] },
   { v: 45, date: '12月2日', items: ['修好偶尔刚收到的消息闪一下又消失', '发图更快：图片各段真正同时上传，某段失败也不会重复上传', '在这台设备上退出后，不会再收到通知和角标'] },
@@ -343,11 +344,13 @@ async function start(role, issue, token, encodedKey) {
     tagline.replaceChildren(who);
     const theirMood = moodText(otherPresence?.mood);
     if (theirMood) {
+      // Shrinks (…) before the name does; tap the line to read it whole.
       const mood = document.createElement('span');
       mood.className = 'mood';
       mood.textContent = theirMood;
       tagline.append(mood);
     }
+    tagline.title = theirMood;
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
     // Their presence gets a line of its own so it is never cut off.
@@ -358,7 +361,8 @@ async function start(role, issue, token, encodedKey) {
     const self = $('#self');
     const mine = myOpens.filter(x => sameDay(x, now())).length;
     const myText = moodText(myMood);
-    self.textContent = `我 ${nameOf(role)}` + (myText ? ` · ${myText}` : '') + (mine ? ` · 今天打开 ${mine} 次` : '');
+    // The mood goes last: on a narrow screen it is what gets cut (…), never the open count.
+    self.textContent = `我 ${nameOf(role)}` + (mine ? ` · 今天打开 ${mine} 次` : '') + (myText ? ` · ${myText}` : '');
     if (!myText) {
       const hint = document.createElement('span');
       hint.className = 'add-mood';
@@ -451,6 +455,22 @@ async function start(role, issue, token, encodedKey) {
     placeMenu(menu, $('#self'), false);
   }
   $('#self').addEventListener('click', openMood);
+  // Their mood can be cut short on a narrow screen: tap their name line to read all of it.
+  $('#tagline').addEventListener('click', () => {
+    const mood = otherPresence?.mood, text = moodText(mood);
+    if (!text) return;
+    closeMenu();
+    menu = document.createElement('div');
+    menu.className = 'popover settings';
+    const line = document.createElement('p');
+    line.className = 'mood-full';
+    line.textContent = `${nameOf(other)}：${text}`;
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = mood.until ? `${timeOf(mood.at)} 设置，${remaining(mood.until).replace('消失', '自动消失')}` : `${timeOf(mood.at)} 设置`;
+    menu.append(line, note);
+    placeMenu(menu, $('#tagline'), false);
+  });
 
   function presenceText() {
     const p = otherPresence;
@@ -1563,10 +1583,13 @@ async function start(role, issue, token, encodedKey) {
   }
 
   // The panel: recently used on top, then all (pinned first), ＋ 添加 last. Tap sends; long-press to pin or delete.
+  let stickersOpening = false;
   async function openStickers() {
+    if (stickersOpening) return; // a quick second tap must not make a second panel
     const wasOpen = menu?.classList.contains('sticker-panel');
     closeMenu();
-    await loadStickers();
+    stickersOpening = true;
+    try { await loadStickers(); } finally { stickersOpening = false; }
     const panelBox = document.createElement('div');
     panelBox.className = 'popover sticker-panel';
     menu = panelBox;
@@ -2129,7 +2152,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   document.addEventListener('pointerdown', event => {
-    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self')) {
+    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self, #tagline')) {
       closeMenu();
       if (armed) { armed = null; render(); }
     }

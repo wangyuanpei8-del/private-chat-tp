@@ -460,7 +460,11 @@ textarea, .paste input {
 .sticker-actions .item { text-align: center !important; }
 
 /* ---------- mood ---------- */
-#tagline .mood { font-weight: 400; margin-left: .35rem; color: var(--text); }
+#tagline { display: flex; align-items: center; min-width: 0; }
+#tagline b { flex: 0 0 auto; max-width: 62%; overflow: hidden; text-overflow: ellipsis; }
+#tagline .mood { flex: 0 1 auto; min-width: 1.4em; overflow: hidden; text-overflow: ellipsis; font-weight: 400; margin-left: .35rem; color: var(--text); cursor: pointer; }
+#tagline[data-online="true"]::before { flex: none; }
+.mood-full { margin: 0; padding: .45rem .75rem .1rem; color: var(--text); font-size: .95rem; white-space: normal; overflow-wrap: anywhere; }
 #self { cursor: pointer; }
 #self .add-mood { opacity: .7; }
 .mood-picker .mood-grid { display: grid; grid-template-columns: repeat(6, 1fr); gap: .2rem; padding: .2rem; }
