@@ -10,26 +10,26 @@
   <meta name="mobile-web-app-capable" content="yes">
   <!-- Not black-translucent: on iOS 26 that makes home-screen apps stop short of the bottom of the screen (WebKit bug 313800). -->
   <meta name="apple-mobile-web-app-status-bar-style" content="default">
-  <meta name="apple-mobile-web-app-title" content="Notes">
-  <title>Notes</title>
+  <meta name="apple-mobile-web-app-title" content="Tide">
+  <title>Tide</title>
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=55">
+  <link rel="stylesheet" href="chat.css?v=56">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; const f = localStorage.getItem('notes-font'); if (f) document.documentElement.dataset.font = f; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=55"></script>
+  <script type="module" src="chat.js?v=56"></script>
 </head>
 <body>
   <main id="app">
     <header>
       <span id="peer-box"><img id="peer" class="avatar" alt="" hidden><span id="peer-mood" hidden></span></span>
       <div>
-        <h1 id="name" hidden>Notes</h1>
+        <h1 id="name" hidden>Tide</h1>
         <p id="seen" hidden></p>
         <p id="tagline" hidden></p>
         <p id="self" hidden></p>

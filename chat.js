@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=55';
+} from './common.js?v=56';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 56, date: '12月2日', items: ['App 正式改名 Tide，换上新图标', '主屏幕上的名字和图标要删掉旧图标、重新“添加到主屏幕”才会更新'] },
   { v: 55, date: '12月2日', items: ['对方改了心情，聊天里会出现一行小字提醒（比如“xx 把心情改成 🍜 饿了 · 15:58”），点一下能看完整心情', '这行提醒只在自己手机上显示，不会多发请求；心情消失后提醒也会消失'] },
   { v: 54, date: '12月2日', items: ['退出改名为“在这台设备上退出（紧急脱险）”，点第一下会说明后果，再点一次才退出', '退出时会清掉这台手机上和聊天有关的所有东西（链接、密码、缓存、心情等），聊天内容立刻从屏幕上消失；表情包收藏保留', '开了进入密码的话，连续输错 5 次会自动紧急脱险'] },
   { v: 53, date: '12月2日', items: ['设置分成“外观”和“隐私和提醒”两组，深色模式、密码、通知、角标都改成开关，一眼看出开没开', '新增字体大小：小 / 标准 / 大（只影响这台手机）', '“在这台设备上退出”要点两次才会退出，防止误点'] },
