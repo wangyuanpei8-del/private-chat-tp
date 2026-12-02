@@ -1,6 +1,6 @@
 {
-  "name": "Notes",
-  "short_name": "Notes",
+  "name": "Tide",
+  "short_name": "Tide",
   "scope": "./",
   "display": "standalone",
   "background_color": "#1a1917",
