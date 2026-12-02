@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=58';
+} from './common.js?v=59';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 59, date: '12月2日', items: ['你们俩同时在线时，对方头像会一圈圈泛起轻轻的波纹', '修好紧急脱险的一个漏洞：退出时如果正好来了新消息，聊天缓存可能会被重新写回手机']  },
   { v: 58, date: '12月2日', items: ['设置里新增“复制我的链接”：重新添加主屏幕或换手机前，先复制下来，之后粘贴就能进来'] },
   { v: 57, date: '12月2日', items: ['来消息的通知改成“New wave”'] },
   { v: 56, date: '12月2日', items: ['App 正式改名 Tide，换上新图标', '主屏幕上的名字和图标要删掉旧图标、重新“添加到主屏幕”才会更新'] },
@@ -305,6 +306,7 @@ async function start(role, issue, token, encodedKey) {
   let locked = false;
   let lastActivity = 0;
   let saveTimer;
+  let leaving = false; // signing out: nothing may be written to this phone any more
   let myPresence = null;    // id of my presence comment
   let myOpens = [];         // times I opened the chat (last two days)
   let myOpensLoaded = false;
@@ -355,6 +357,8 @@ async function start(role, issue, token, encodedKey) {
     const presence = presenceText();
     tagline.textContent = presence || '还没上线过';
     tagline.dataset.online = String(presence.startsWith('在线'));
+    // Both here at once: soft ripples around their avatar.
+    $('#peer-box').classList.toggle('together', presence.startsWith('在线'));
     tagline.hidden = false;
     // Their mood: the emoji as a badge on their avatar, the words as the top line (tap either to read it whole).
     const theirMood = moodText(otherPresence?.mood);
@@ -994,7 +998,9 @@ async function start(role, issue, token, encodedKey) {
   // Encrypted comments are kept on this device so the chat opens instantly; still ciphertext, still expiring.
   function saveCache() {
     clearTimeout(saveTimer);
+    if (leaving) return;
     saveTimer = setTimeout(() => {
+      if (leaving) return;
       const list = [...comments.values()].filter(c => c.meta || c.presence).map(({ raw }) => ({
         id: raw.id, body: raw.body, created_at: raw.created_at, updated_at: raw.updated_at,
       }));
@@ -2631,7 +2637,10 @@ async function start(role, issue, token, encodedKey) {
   // ---------- PIN lock (this device only) ----------
 
   async function signOut() {
-    // Emergency exit: the conversation leaves the screen at once, before anything else.
+    // Emergency exit: the conversation leaves the screen at once, before anything else,
+    // and no pending or later save may write it back while notifications are being turned off.
+    leaving = true;
+    clearTimeout(saveTimer);
     closeMenu();
     $('#messages').replaceChildren();
     document.body.classList.add('veiled');
@@ -2648,6 +2657,9 @@ async function start(role, issue, token, encodedKey) {
       setStatus('正在退出…', 'warn');
       await Promise.race([disablePush(), new Promise(resolve => setTimeout(resolve, 5000))]);
     }
+    // Once more at the very end, in case anything slipped in during the wait.
+    try { for (const key of Object.keys(localStorage)) if (key.startsWith('notes-') && ![THEME, FONT, 'notes-version'].includes(key)) localStorage.removeItem(key); } catch {}
+    await cacheDelete(cacheKey).catch(() => {});
     location.replace(location.pathname + location.search);
   }
 
