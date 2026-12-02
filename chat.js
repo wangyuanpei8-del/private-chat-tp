@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=59';
+} from './common.js?v=60';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 60, date: '12月2日', items: ['改心情后，自己的聊天里也会出现一行“我 把心情改成 …”，双方都能看到', '全面检查后修了两处小问题：紧急脱险的几秒里，聊天内容偶尔会重新闪出来；对方很多天前设的“一直显示”心情，提醒行会挂在聊天最上面（现在只显示 24 小时内改的）'] },
   { v: 59, date: '12月2日', items: ['你们俩同时在线时，对方头像会一圈圈泛起轻轻的波纹', '修好紧急脱险的一个漏洞：退出时如果正好来了新消息，聊天缓存可能会被重新写回手机']  },
   { v: 58, date: '12月2日', items: ['设置里新增“复制我的链接”：重新添加主屏幕或换手机前，先复制下来，之后粘贴就能进来'] },
   { v: 57, date: '12月2日', items: ['来消息的通知改成“New wave”'] },
@@ -401,6 +402,7 @@ async function start(role, issue, token, encodedKey) {
     myMood = mood || { at: now() }; // a cleared mood keeps its time, so my other phone clears too
     try { localStorage.setItem(moodKey, JSON.stringify(myMood)); } catch {}
     updateHeader();
+    render();
     beat(false); // out now, not at the next heartbeat
   }
 
@@ -462,7 +464,7 @@ async function start(role, issue, token, encodedKey) {
     actions.append(clear, save);
     const note = document.createElement('p');
     note.className = 'note';
-    note.textContent = '对方会在聊天顶部看到。';
+    note.textContent = '对方会在聊天顶部看到，双方聊天里也会出现一行提醒。';
     menu.append(grid, input, durations, actions, note);
     paint();
     placeMenu(menu, $('#self'), false);
@@ -539,6 +541,7 @@ async function start(role, issue, token, encodedKey) {
         if (data?.mood && typeof data.mood === 'object' && data.mood.at > (myMood?.at || 0)) {
           myMood = data.mood;
           try { localStorage.setItem(moodKey, JSON.stringify(myMood)); } catch {}
+          render();
         }
       }
       for (const extra of mine.slice(1)) deleteComment(extra.id).catch(() => {});
@@ -1249,7 +1252,7 @@ async function start(role, issue, token, encodedKey) {
       // One upload per piece, all at once (the picture slots pace them). Wait for every one to finish,
       // even after a failure: a retry while pieces are still in flight would upload them twice.
       const results = await Promise.allSettled(Array.from({ length: todo.length }, () => upload())); // (length read once: workers take from todo)
-      if (p.discarded) { p.posted.forEach(raw => raw && deleteComment(raw.id).catch(() => {})); return; } // deleted meanwhile
+      if (p.discarded) { dropOutbox(p.g); p.posted.forEach(raw => raw && deleteComment(raw.id).catch(() => {})); return; } // deleted meanwhile
       const failed = results.find(result => result.status === 'rejected');
       if (failed) throw failed.reason;
       // Done: hand the view over to the real message so it doesn't re-animate.
@@ -1994,18 +1997,21 @@ async function start(role, issue, token, encodedKey) {
     return meta;
   }
 
-  let moodLi = null;
-  function moodNote() {
-    const mood = otherPresence?.mood, text = moodText(mood);
-    if (!text || !Number.isFinite(mood.at)) return null;
-    if (!moodLi) {
-      moodLi = document.createElement('li');
-      moodLi.className = 'event';
-      moodLi.addEventListener('click', showTheirMood);
+  // Both people's latest mood change, as a quiet line each (only on this phone; no extra requests).
+  const moodLis = {};
+  function moodNote(who) {
+    const mood = who === role ? myMood : otherPresence?.mood, text = moodText(mood);
+    // Only a recent change: a mood kept for days would otherwise sit at the top under an old date.
+    if (!text || !Number.isFinite(mood.at) || now() - mood.at > 24 * HOUR) return null;
+    let li = moodLis[who];
+    if (!li) {
+      li = moodLis[who] = document.createElement('li');
+      li.className = 'event';
+      li.addEventListener('click', who === role ? openMood : showTheirMood);
     }
-    const label = `${nameOf(other)} 把心情改成 ${text} · ${timeOf(mood.at)}`;
-    if (moodLi.textContent !== label) moodLi.textContent = label;
-    return { at: mood.at, li: moodLi };
+    const label = `${who === role ? '我' : nameOf(other)} 把心情改成 ${text} · ${timeOf(mood.at)}`;
+    if (li.textContent !== label) li.textContent = label;
+    return { at: mood.at, li };
   }
 
   function dayNode(label) {
@@ -2019,6 +2025,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function render(force) {
+    if (leaving) return; // signing out: the chat stays off the screen
     const all = [...messages.values(), ...pending.values()].sort((x, y) => x.sentAt - y.sentAt);
     const unread = all.filter(m => m.from === other && !m.readAt).length;
     document.title = unread && !focused() ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
@@ -2036,21 +2043,23 @@ async function start(role, issue, token, encodedKey) {
       const answered = m.payload?.swap && lastImage[m.from === 'a' ? 'b' : 'a'] >= m.sentAt; // same second counts: times are whole seconds
       m.swapState = !m.payload?.swap ? '' : answered ? 'done' : m.from === role ? 'waiting' : 'locked';
     }
-    // Their latest mood, as a quiet line in the chat at the time they set it (only on this phone; no extra requests).
-    const moodLine = moodNote();
-    const placeMood = () => {
-      const day = dayOf(moodLine.at);
-      if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
-      nodes.push(moodLine.li);
-      moodLine.placed = true;
+    // Mood changes, each as a quiet line at the time it was set.
+    const moodLines = [moodNote(role), moodNote(other)].filter(Boolean).sort((x, y) => x.at - y.at);
+    let nextMood = 0;
+    const placeMoods = upTo => {
+      for (; nextMood < moodLines.length && moodLines[nextMood].at <= upTo; nextMood++) {
+        const day = dayOf(moodLines[nextMood].at);
+        if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
+        nodes.push(moodLines[nextMood].li);
+      }
     };
     all.forEach((m, index) => {
-      if (moodLine && !moodLine.placed && moodLine.at <= m.sentAt) placeMood();
+      placeMoods(m.sentAt);
       const day = dayOf(m.sentAt);
       if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
       const joined = (a, b) => Boolean(a && b && !a.pending && !b.pending && b.from === a.from
         && b.sentAt - a.sentAt < 3 * MINUTE && dayOf(a.sentAt) === dayOf(b.sentAt) && (a.readAt ? 1 : 0) === (b.readAt ? 1 : 0)
-        && !(moodLine && a.sentAt < moodLine.at && moodLine.at <= b.sentAt)); // the mood line splits a run
+        && !moodLines.some(line => a.sentAt < line.at && line.at <= b.sentAt)); // a mood line splits a run
       const view = ensureView(m);
       view.li.classList.toggle('grouped', joined(m, all[index + 1]));
       view.li.classList.toggle('follow', joined(all[index - 1], m));
@@ -2058,7 +2067,7 @@ async function start(role, issue, token, encodedKey) {
       updateView(view, m);
       nodes.push(view.li);
     });
-    if (moodLine && !moodLine.placed) placeMood();
+    placeMoods(Infinity);
     nodes.forEach((node, index) => { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
     while (list.children.length > nodes.length) list.lastChild.remove();
     const keep = new Set(all.map(m => m.key));

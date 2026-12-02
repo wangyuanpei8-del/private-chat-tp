@@ -415,7 +415,6 @@ main::before {
 #app .mood-picker .row .choice { background: none !important; color: var(--muted); border: 1px solid var(--line) !important; box-shadow: none !important; text-shadow: none !important; font-weight: 500; }
 #app .mood-picker .row .choice[aria-pressed="true"] { color: var(--text); border-color: var(--accent) !important; }
 
-/* Their name above their avatar, on the first bubble of a run. */
 /* Their name beside their avatar, above the bubble (like LINE). */
 .msg.named > .who { grid-column: 2; grid-row: 1; font-size: .7rem; color: var(--muted); padding-left: .3rem; margin-bottom: -.15rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .msg.named > .avatar { grid-row: 1 / span 2; }
