@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=52';
+} from './common.js?v=53';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -65,9 +65,11 @@ const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
 const OUTBOX = 'notes-outbox:'; // + room: pictures still uploading, finished on the next open
 const THEME = 'notes-theme';
+const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 53, date: '12月2日', items: ['设置分成“外观”和“隐私和提醒”两组，深色模式、密码、通知、角标都改成开关，一眼看出开没开', '新增字体大小：小 / 标准 / 大（只影响这台手机）', '“在这台设备上退出”要点两次才会退出，防止误点'] },
   { v: 52, date: '12月2日', items: ['新风格：哑光纸感，去掉了网格、金属和发光', '深色是暖炭黑，浅色是米白纸色，背景带细颗粒', '我的气泡换成墨绿色'] },
   { v: 51, date: '12月2日', items: ['对方名字挪到头像右边、气泡上方，更省地方', '时间那一行变小变淡，聊天内容更突出', '顶部重新排：对方心情最大，表情挂在对方头像角上；在线状态在下面，我自己那行最淡', '输入框没字时“发送”按钮变淡'] },
   { v: 50, date: '12月2日', items: ['对方的名字移到聊天里，显示在对方头像上方（每段连续消息只显示一次）', '最上面改成：对方头像、对方在线状态、对方心情，以及我自己的状态', '点对方的心情可以看完整内容'] },
@@ -2378,6 +2380,46 @@ async function start(role, issue, token, encodedKey) {
     document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#f3efe7' : '#1a1917';
   }
 
+  // A settings row with a switch that shows whether it is on.
+  function toggleItem(label, on, action) {
+    const button = menuItem('', action);
+    button.classList.add('toggle');
+    button.setAttribute('role', 'menuitemcheckbox');
+    button.setAttribute('aria-checked', String(on));
+    const text = document.createElement('span');
+    text.textContent = label;
+    const knob = document.createElement('span');
+    knob.className = 'switch';
+    button.append(text, knob);
+    return button;
+  }
+
+  // Message text size, kept on this phone only.
+  const FONT_SIZES = [['small', '小'], ['', '标准'], ['large', '大']];
+  function fontRow() {
+    const row = document.createElement('div');
+    row.className = 'font-row';
+    const label = document.createElement('span');
+    label.textContent = '字体大小';
+    const choices = document.createElement('span');
+    choices.className = 'segment';
+    const current = document.documentElement.dataset.font || '';
+    for (const [value, name] of FONT_SIZES) {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = name;
+      button.setAttribute('aria-pressed', String(value === current));
+      button.addEventListener('click', () => {
+        if (value) document.documentElement.dataset.font = value; else delete document.documentElement.dataset.font;
+        try { value ? localStorage.setItem(FONT, value) : localStorage.removeItem(FONT); } catch {}
+        for (const other of choices.children) other.setAttribute('aria-pressed', String(other === button));
+      });
+      choices.append(button);
+    }
+    row.append(label, choices);
+    return row;
+  }
+
   function openSettings() {
     if (menu?.classList.contains('settings')) return closeMenu();
     closeMenu();
@@ -2386,24 +2428,34 @@ async function start(role, issue, token, encodedKey) {
     menu.setAttribute('role', 'menu');
     more.setAttribute('aria-expanded', 'true');
 
+    const group = label => { const head = document.createElement('p'); head.className = 'group'; head.textContent = label; menu.append(head); };
     const light = currentTheme() === 'light';
-    menu.append(menuItem(light ? '切换到深色' : '切换到浅色', () => { setTheme(light ? 'dark' : 'light'); closeMenu(); openSettings(); }));
+    group('外观');
+    menu.append(toggleItem('深色模式', !light, () => { setTheme(light ? 'dark' : 'light'); closeMenu(); openSettings(); }));
+    menu.append(fontRow());
+    menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
+    menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
 
+    group('隐私和提醒');
     const hasPin = !!savedPin();
-    menu.append(menuItem(hasPin ? '关闭进入密码' : '设置进入密码', () => { closeMenu(); hasPin ? removePin() : setPin(); }));
+    menu.append(toggleItem('进入密码', hasPin, () => { closeMenu(); hasPin ? removePin() : setPin(); }));
     if (pushSupported()) {
       const on = !!localStorage.getItem(PUSH_ID) && Notification.permission === 'granted';
-      menu.append(menuItem(on ? '关闭通知' : '开启通知', () => { closeMenu(); on ? disablePush() : enablePush(); }));
+      menu.append(toggleItem('通知', on, () => { closeMenu(); on ? disablePush() : enablePush(); }));
     }
     if (badgeSupported()) {
       const on = !!localStorage.getItem(BADGE);
-      menu.append(menuItem(on ? '关闭图标角标' : '开启图标角标', () => { closeMenu(); toggleBadge(!on); }));
+      menu.append(toggleItem('图标角标', on, () => { closeMenu(); toggleBadge(!on); }));
     }
-    menu.append(menuItem('更换头像', () => { closeMenu(); openAvatars(); }));
-    menu.append(menuItem('修改昵称', () => { closeMenu(); openNames(); }));
-    menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
     menu.append(document.createElement('hr'));
-    menu.append(menuItem('在这台设备上退出', signOut, true));
+    menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
+    // Signing out forgets the link on this phone, so it takes a second tap.
+    const out = menuItem('在这台设备上退出', () => {
+      if (out.dataset.armed) return signOut();
+      out.dataset.armed = '1';
+      out.textContent = '确定退出？再点一次（需要重新打开链接才能进来）';
+    }, true);
+    menu.append(out);
     const info = document.createElement('p');
     info.className = 'note';
     info.textContent = '端到端加密：消息在手机上加密后才上传，只有你们两人的设备能解开。';
