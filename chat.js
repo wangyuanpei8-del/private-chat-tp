@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=53';
+} from './common.js?v=54';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 54, date: '12月2日', items: ['退出改名为“在这台设备上退出（紧急脱险）”，点第一下会说明后果，再点一次才退出', '退出时会清掉这台手机上和聊天有关的所有东西（链接、密码、缓存、心情等），聊天内容立刻从屏幕上消失；表情包收藏保留', '开了进入密码的话，连续输错 5 次会自动紧急脱险'] },
   { v: 53, date: '12月2日', items: ['设置分成“外观”和“隐私和提醒”两组，深色模式、密码、通知、角标都改成开关，一眼看出开没开', '新增字体大小：小 / 标准 / 大（只影响这台手机）', '“在这台设备上退出”要点两次才会退出，防止误点'] },
   { v: 52, date: '12月2日', items: ['新风格：哑光纸感，去掉了网格、金属和发光', '深色是暖炭黑，浅色是米白纸色，背景带细颗粒', '我的气泡换成墨绿色'] },
   { v: 51, date: '12月2日', items: ['对方名字挪到头像右边、气泡上方，更省地方', '时间那一行变小变淡，聊天内容更突出', '顶部重新排：对方心情最大，表情挂在对方头像角上；在线状态在下面，我自己那行最淡', '输入框没字时“发送”按钮变淡'] },
@@ -151,6 +152,8 @@ const avatarUrl = (value, fallback) => {
   return CRITTER_URLS[Number.isInteger(n) && CRITTER_URLS[n] ? n : fallback];
 };
 const PIN = 'notes-pin';
+const PIN_MISSES = 'notes-pin-misses';
+const PIN_MAX_MISSES = 5; // then the phone signs out (紧急脱险)
 const LOCK_AFTER = 60 * 1000; // away this long = ask for the PIN again
 
 function setStatus(text, state) {
@@ -2450,12 +2453,17 @@ async function start(role, issue, token, encodedKey) {
     menu.append(document.createElement('hr'));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
     // Signing out forgets the link on this phone, so it takes a second tap.
-    const out = menuItem('在这台设备上退出', () => {
+    const out = menuItem('在这台设备上退出（紧急脱险）', () => {
       if (out.dataset.armed) return signOut();
       out.dataset.armed = '1';
-      out.textContent = '确定退出？再点一次（需要重新打开链接才能进来）';
+      out.textContent = '确定退出？再点一次';
+      outNote.hidden = false;
     }, true);
-    menu.append(out);
+    const outNote = document.createElement('p');
+    outNote.className = 'note warn-note';
+    outNote.hidden = true;
+    outNote.textContent = '退出后这台手机上会清掉：保存的链接、进入密码、聊天记录缓存、没发出去的消息、我的心情，并关闭通知和角标。对方手机和服务器上的消息不受影响，到时间照常自动消失。之后要重新打开链接才能进来。表情包收藏会保留。';
+    menu.append(out, outNote);
     const info = document.createElement('p');
     info.className = 'note';
     info.textContent = '端到端加密：消息在手机上加密后才上传，只有你们两人的设备能解开。';
@@ -2582,8 +2590,18 @@ async function start(role, issue, token, encodedKey) {
   // ---------- PIN lock (this device only) ----------
 
   async function signOut() {
-    try { localStorage.removeItem(SAVED_LINK); localStorage.removeItem(PIN); localStorage.removeItem(outboxKey); } catch {}
-    cacheDelete(cacheKey).catch(() => {});
+    // Emergency exit: the conversation leaves the screen at once, before anything else.
+    closeMenu();
+    $('#messages').replaceChildren();
+    document.body.classList.add('veiled');
+    // Forget everything about the chat on this phone; keep only look (theme, font) and the version seen.
+    try {
+      for (const key of Object.keys(localStorage)) {
+        if (key.startsWith('notes-') && ![THEME, FONT, 'notes-version', PUSH_ID, BADGE].includes(key)) localStorage.removeItem(key);
+      }
+      sessionStorage.clear();
+    } catch {}
+    await cacheDelete(cacheKey).catch(() => {});
     // Signed out = no more notifications or badge on this phone (waits at most 5 s for the network).
     if (localStorage.getItem(PUSH_ID) || localStorage.getItem(BADGE)) {
       setStatus('正在退出…', 'warn');
@@ -2686,7 +2704,14 @@ async function start(role, issue, token, encodedKey) {
     $('#viewer')?.remove();
     draft.blur();
     showPad('输入密码', async entry => {
-      if (await hashPin(entry, fromBase64(pin.s)) !== pin.h) return '密码不对，再试一次';
+      if (await hashPin(entry, fromBase64(pin.s)) !== pin.h) {
+        // Five wrong tries in a row (counted across reloads) = emergency exit, as if signed out by hand.
+        const misses = (Number(localStorage.getItem(PIN_MISSES)) || 0) + 1;
+        if (misses >= PIN_MAX_MISSES) { signOut(); return '已退出'; }
+        try { localStorage.setItem(PIN_MISSES, String(misses)); } catch {}
+        return `密码不对，还能试 ${PIN_MAX_MISSES - misses} 次`;
+      }
+      try { localStorage.removeItem(PIN_MISSES); } catch {}
       locked = false;
       setTimeout(announceUpdate, 250);
       onAttention();
