@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=61';
+} from './common.js?v=62';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 62, date: '12月2日', items: ['修好 iPhone 上第一次打开表情面板时格子叠在一起的问题'] },
   { v: 61, date: '12月2日', items: ['表情面板里每个格子都一样大了：长图、宽图都完整缩在正方形格子里，不会再撑乱或被切掉'] },
   { v: 60, date: '12月2日', items: ['改心情后，自己的聊天里也会出现一行“我 把心情改成 …”，双方都能看到', '全面检查后修了两处小问题：紧急脱险的几秒里，聊天内容偶尔会重新闪出来；对方很多天前设的“一直显示”心情，提醒行会挂在聊天最上面（现在只显示 24 小时内改的）'] },
   { v: 59, date: '12月2日', items: ['你们俩同时在线时，对方头像会一圈圈泛起轻轻的波纹', '修好紧急脱险的一个漏洞：退出时如果正好来了新消息，聊天缓存可能会被重新写回手机']  },
