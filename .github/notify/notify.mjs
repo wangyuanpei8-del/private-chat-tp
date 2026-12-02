@@ -5,7 +5,7 @@ import { readFileSync } from 'node:fs';
 import crypto from 'node:crypto';
 import webpush from 'web-push';
 
-const TEXT = '降价啦，点击查看宝贝详情>>';
+const TEXT = 'New wave';
 const event = JSON.parse(readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const keys = JSON.parse(process.env.PUSH_KEYS || 'null');
 if (!keys) { console.log('PUSH_KEYS secret not set'); process.exit(0); }

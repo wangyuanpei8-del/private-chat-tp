@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen, open instantly
 // (also offline) from cache, and show push notifications. GitHub API calls are never cached.
-const CACHE = 'notes-v56';
-const SHELL = ['./', 'chat.css?v=56', 'chat.js?v=56', 'common.js?v=56', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v57';
+const SHELL = ['./', 'chat.css?v=57', 'chat.js?v=57', 'common.js?v=57', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   // cache: 'reload' skips the browser's HTTP cache (GitHub Pages lets it keep the page 10 minutes):
@@ -43,7 +43,7 @@ self.addEventListener('fetch', event => {
 
 // Push from the notify workflow. It carries only a fixed line of text, never message content.
 self.addEventListener('push', event => {
-  let text = '降价啦，点击查看宝贝详情>>';
+  let text = 'New wave';
   try { const data = event.data && event.data.json(); if (data && typeof data.t === 'string') text = data.t; } catch {}
   event.waitUntil(Promise.all([self.registration.showNotification(text, { tag: 'notes', icon: 'icon-192.png' }), bumpBadge()]));
 });
