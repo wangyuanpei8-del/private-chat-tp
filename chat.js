@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=49';
+} from './common.js?v=50';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 50, date: '12月2日', items: ['对方的名字移到聊天里，显示在对方头像上方（每段连续消息只显示一次）', '最上面改成：对方头像、对方在线状态、对方心情，以及我自己的状态', '点对方的心情可以看完整内容'] },
   { v: 49, date: '12月2日', items: ['表情保存失败时会明确提示，不会再显示“已保存”', '发表情更省电：只记下用过的时间，不再重写全部表情', '500KB 以内的动图收藏后还会动；更大的会提示“存成了静态表情”'] },
   { v: 48, date: '12月2日', items: ['顶部的心情不会再把名字和“今天打开几次”挤掉：太长时只缩短心情，点对方名字那一行可以看完整的心情', '修好快速连点 😊 可能出现两个表情面板的问题'] },
   { v: 47, date: '12月2日', items: ['新增表情包：点输入框旁边的 😊 发表情；点 ＋ 从相册添加，或在聊天里长按图片 → 保存到这台设备的表情（长按表情可以置顶、删除）', '新增心情状态：点顶部自己那一行设置，对方会在你名字旁边看到'] },
@@ -338,32 +339,24 @@ async function start(role, issue, token, encodedKey) {
     const peer = $('#peer');
     if (peer.getAttribute('src') !== avatarOf(other)) peer.src = avatarOf(other);
     peer.hidden = false;
+    // Top: their avatar and both people's status. Names are shown in the chat, above the avatars.
     const tagline = $('#tagline');
     const presence = presenceText();
-    const who = document.createElement('b');
-    who.textContent = nameOf(other);
-    tagline.replaceChildren(who);
-    const theirMood = moodText(otherPresence?.mood);
-    if (theirMood) {
-      // Shrinks (…) before the name does; tap the line to read it whole.
-      const mood = document.createElement('span');
-      mood.className = 'mood';
-      mood.textContent = theirMood;
-      tagline.append(mood);
-    }
-    tagline.title = theirMood;
+    tagline.textContent = presence || '还没上线过';
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
-    // Their presence gets a line of its own so it is never cut off.
+    // Their mood on a line of its own (cut with … if long; tap to read it whole).
+    const theirMood = moodText(otherPresence?.mood);
     const seen = $('#seen');
-    seen.textContent = presence;
-    seen.hidden = !presence;
+    seen.textContent = theirMood;
+    seen.title = theirMood;
+    seen.hidden = !theirMood;
     // My own line: my name and how many times I opened the chat today.
     const self = $('#self');
     const mine = myOpens.filter(x => sameDay(x, now())).length;
     const myText = moodText(myMood);
     // The mood goes last: on a narrow screen it is what gets cut (…), never the open count.
-    self.textContent = `我 ${nameOf(role)}` + (mine ? ` · 今天打开 ${mine} 次` : '') + (myText ? ` · ${myText}` : '');
+    self.textContent = '我' + (mine ? ` · 今天打开 ${mine} 次` : '') + (myText ? ` · ${myText}` : '');
     if (!myText) {
       const hint = document.createElement('span');
       hint.className = 'add-mood';
@@ -456,8 +449,8 @@ async function start(role, issue, token, encodedKey) {
     placeMenu(menu, $('#self'), false);
   }
   $('#self').addEventListener('click', openMood);
-  // Their mood can be cut short on a narrow screen: tap their name line to read all of it.
-  $('#tagline').addEventListener('click', () => {
+  // Their mood can be cut short on a narrow screen: tap it to read all of it.
+  $('#seen').addEventListener('click', () => {
     const mood = otherPresence?.mood, text = moodText(mood);
     if (!text) return;
     closeMenu();
@@ -470,7 +463,7 @@ async function start(role, issue, token, encodedKey) {
     note.className = 'note';
     note.textContent = mood.until ? `${timeOf(mood.at)} 设置，${remaining(mood.until).replace('消失', '自动消失')}` : `${timeOf(mood.at)} 设置`;
     menu.append(line, note);
-    placeMenu(menu, $('#tagline'), false);
+    placeMenu(menu, $('#seen'), false);
   });
 
   function presenceText() {
@@ -1821,7 +1814,15 @@ async function start(role, issue, token, encodedKey) {
     if (!view.avatar) { view.avatar = new Image(); view.avatar.className = 'avatar'; view.avatar.alt = ''; }
     const src = avatarOf(m.from);
     if (view.avatarSrc !== src) { view.avatarSrc = src; view.avatar.src = src; }
-    if (view.li.firstChild !== view.avatar || view.li.children[1] !== view.wrap || view.li.lastChild !== view.meta) view.li.replaceChildren(view.avatar, view.wrap, view.meta);
+    // Their name sits above their avatar on the first bubble of each run (the header no longer shows it).
+    const named = m.from === other && !view.li.classList.contains('follow');
+    view.li.classList.toggle('named', named);
+    if (named) {
+      if (!view.who) { view.who = document.createElement('span'); view.who.className = 'who'; }
+      if (view.who.textContent !== nameOf(other)) view.who.textContent = nameOf(other);
+    }
+    const parts = named ? [view.who, view.avatar, view.wrap, view.meta] : [view.avatar, view.wrap, view.meta];
+    if (parts.some((part, index) => view.li.children[index] !== part) || view.li.children.length !== parts.length) view.li.replaceChildren(...parts);
   }
 
   function buildBubble(view, m) {
@@ -2183,7 +2184,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   document.addEventListener('pointerdown', event => {
-    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self, #tagline')) {
+    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self, #seen')) {
       closeMenu();
       if (armed) { armed = null; render(); }
     }
