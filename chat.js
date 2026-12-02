@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=50';
+} from './common.js?v=51';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 51, date: '12月2日', items: ['对方名字挪到头像右边、气泡上方，更省地方', '时间那一行变小变淡，聊天内容更突出', '顶部重新排：对方心情最大，表情挂在对方头像角上；在线状态在下面，我自己那行最淡', '输入框没字时“发送”按钮变淡'] },
   { v: 50, date: '12月2日', items: ['对方的名字移到聊天里，显示在对方头像上方（每段连续消息只显示一次）', '最上面改成：对方头像、对方在线状态、对方心情，以及我自己的状态', '点对方的心情可以看完整内容'] },
   { v: 49, date: '12月2日', items: ['表情保存失败时会明确提示，不会再显示“已保存”', '发表情更省电：只记下用过的时间，不再重写全部表情', '500KB 以内的动图收藏后还会动；更大的会提示“存成了静态表情”'] },
   { v: 48, date: '12月2日', items: ['顶部的心情不会再把名字和“今天打开几次”挤掉：太长时只缩短心情，点对方名字那一行可以看完整的心情', '修好快速连点 😊 可能出现两个表情面板的问题'] },
@@ -345,12 +346,16 @@ async function start(role, issue, token, encodedKey) {
     tagline.textContent = presence || '还没上线过';
     tagline.dataset.online = String(presence.startsWith('在线'));
     tagline.hidden = false;
-    // Their mood on a line of its own (cut with … if long; tap to read it whole).
+    // Their mood: the emoji as a badge on their avatar, the words as the top line (tap either to read it whole).
     const theirMood = moodText(otherPresence?.mood);
+    const [emoji, words] = theirMood ? moodParts(otherPresence.mood) : ['', ''];
+    const badge = $('#peer-mood');
+    badge.textContent = emoji;
+    badge.hidden = !emoji;
     const seen = $('#seen');
-    seen.textContent = theirMood;
+    seen.textContent = words;
     seen.title = theirMood;
-    seen.hidden = !theirMood;
+    seen.hidden = !words;
     // My own line: my name and how many times I opened the chat today.
     const self = $('#self');
     const mine = myOpens.filter(x => sameDay(x, now())).length;
@@ -370,12 +375,12 @@ async function start(role, issue, token, encodedKey) {
 
   const sameDay = (x, y) => new Date(x).toDateString() === new Date(y).toDateString();
 
+  const moodParts = mood => [typeof mood.e === 'string' ? mood.e.slice(0, 16) : '', typeof mood.t === 'string' ? mood.t.slice(0, 10) : ''];
+
   // A mood shows while it lasts: 24 hours, or until cleared when kept.
   function moodText(mood) {
     if (!mood || typeof mood !== 'object' || (mood.until && now() > mood.until)) return '';
-    const e = typeof mood.e === 'string' ? mood.e.slice(0, 16) : '';
-    const t = typeof mood.t === 'string' ? mood.t.slice(0, 10) : '';
-    return [e, t].filter(Boolean).join(' ');
+    return moodParts(mood).filter(Boolean).join(' ');
   }
 
   function setMood(mood) {
@@ -450,7 +455,7 @@ async function start(role, issue, token, encodedKey) {
   }
   $('#self').addEventListener('click', openMood);
   // Their mood can be cut short on a narrow screen: tap it to read all of it.
-  $('#seen').addEventListener('click', () => {
+  function showTheirMood() {
     const mood = otherPresence?.mood, text = moodText(mood);
     if (!text) return;
     closeMenu();
@@ -463,8 +468,10 @@ async function start(role, issue, token, encodedKey) {
     note.className = 'note';
     note.textContent = mood.until ? `${timeOf(mood.at)} 设置，${remaining(mood.until).replace('消失', '自动消失')}` : `${timeOf(mood.at)} 设置`;
     menu.append(line, note);
-    placeMenu(menu, $('#seen'), false);
-  });
+    placeMenu(menu, $('#seen').hidden ? $('#peer-box') : $('#seen'), false);
+  }
+  $('#seen').addEventListener('click', showTheirMood);
+  $('#peer-mood').addEventListener('click', showTheirMood);
 
   function presenceText() {
     const p = otherPresence;
@@ -2184,7 +2191,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   document.addEventListener('pointerdown', event => {
-    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self, #seen')) {
+    if (menu && !menu.contains(event.target) && !event.target.closest?.('#more, #stickers, #self, #seen, #peer-mood')) {
       closeMenu();
       if (armed) { armed = null; render(); }
     }

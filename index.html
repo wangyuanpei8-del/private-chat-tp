@@ -15,23 +15,23 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=50">
+  <link rel="stylesheet" href="chat.css?v=51">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=50"></script>
+  <script type="module" src="chat.js?v=51"></script>
 </head>
 <body>
   <main id="app">
     <header>
-      <img id="peer" class="avatar" alt="" hidden>
+      <span id="peer-box"><img id="peer" class="avatar" alt="" hidden><span id="peer-mood" hidden></span></span>
       <div>
         <h1 id="name" hidden>Notes</h1>
-        <p id="tagline" hidden></p>
         <p id="seen" hidden></p>
+        <p id="tagline" hidden></p>
         <p id="self" hidden></p>
       </div>
       <span id="status" role="status" data-state="idle">等待连接</span>
