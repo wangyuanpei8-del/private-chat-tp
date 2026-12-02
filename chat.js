@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=63';
+} from './common.js?v=64';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -23,11 +23,15 @@ const more = $('#more');
 // Keep the app exactly over the visible area (also while the iPhone keyboard is up), so the page never slides.
 if (window.visualViewport) {
   const root = document.documentElement.style;
-  let frame = 0, height = -1, top = -1;
+  let frame = 0, height = -1, top = -1, full = 0;
   const fit = () => {
     frame = 0;
     // Only follow the visible area while the keyboard is up; otherwise simply fill the page.
-    const keyboard = innerHeight - visualViewport.height > 150;
+    // Measured against the tallest height seen: newer iPhones shrink innerHeight along with the
+    // keyboard, so comparing with it missed the keyboard, the app stayed full height and iOS
+    // pushed the header off the top of the screen.
+    full = Math.max(full, innerHeight, Math.round(visualViewport.height));
+    const keyboard = full - visualViewport.height > 150;
     document.documentElement.toggleAttribute('data-keyboard', keyboard);
     const h = keyboard ? Math.round(visualViewport.height) : 0;
     const t = keyboard ? Math.max(0, Math.round(visualViewport.offsetTop)) : 0;
@@ -38,7 +42,7 @@ if (window.visualViewport) {
   const queueFit = () => { frame ||= requestAnimationFrame(fit); };
   visualViewport.addEventListener('resize', queueFit);
   visualViewport.addEventListener('scroll', queueFit);
-  addEventListener('orientationchange', () => setTimeout(queueFit, 300));
+  addEventListener('orientationchange', () => setTimeout(() => { full = 0; queueFit(); }, 300)); // a new shape: measure again
   fit();
 }
 
@@ -70,6 +74,7 @@ const DEVICE = 'notes-device';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 64, date: '12月2日', items: ['打字时键盘弹起，顶部对方的头像、心情和在线状态也会一直留在屏幕上'] },
   { v: 63, date: '12月2日', items: ['电脑和手机同时登录同一个人时：手机退到后台不会再让对方以为你下线了（电脑还开着就算在线）', '电脑上 Tide 窗口被别的窗口挡住时算“没在看”：手机照常收到通知，对方也不会看到你在线', '电脑上可以把图片直接拖进聊天发送', '修好 Mac 上用中文/日文输入法时，按回车选字会把消息直接发出去的问题'] },
   { v: 62, date: '12月2日', items: ['修好 iPhone 上第一次打开表情面板时格子叠在一起的问题'] },
   { v: 61, date: '12月2日', items: ['表情面板里每个格子都一样大了：长图、宽图都完整缩在正方形格子里，不会再撑乱或被切掉'] },
