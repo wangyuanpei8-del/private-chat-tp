@@ -1,7 +1,7 @@
 // Minimal service worker: lets the page be installed to the home screen, open instantly
 // (also offline) from cache, and show push notifications. GitHub API calls are never cached.
-const CACHE = 'notes-v51';
-const SHELL = ['./', 'chat.css?v=51', 'chat.js?v=51', 'common.js?v=51', 'manifest.webmanifest', 'icon-192.png'];
+const CACHE = 'notes-v52';
+const SHELL = ['./', 'chat.css?v=52', 'chat.js?v=52', 'common.js?v=52', 'manifest.webmanifest', 'icon-192.png'];
 
 self.addEventListener('install', event => {
   // cache: 'reload' skips the browser's HTTP cache (GitHub Pages lets it keep the page 10 minutes):

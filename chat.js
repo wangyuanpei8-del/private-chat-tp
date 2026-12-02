@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=51';
+} from './common.js?v=52';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -68,6 +68,7 @@ const THEME = 'notes-theme';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 52, date: '12月2日', items: ['新风格：哑光纸感，去掉了网格、金属和发光', '深色是暖炭黑，浅色是米白纸色，背景带细颗粒', '我的气泡换成墨绿色'] },
   { v: 51, date: '12月2日', items: ['对方名字挪到头像右边、气泡上方，更省地方', '时间那一行变小变淡，聊天内容更突出', '顶部重新排：对方心情最大，表情挂在对方头像角上；在线状态在下面，我自己那行最淡', '输入框没字时“发送”按钮变淡'] },
   { v: 50, date: '12月2日', items: ['对方的名字移到聊天里，显示在对方头像上方（每段连续消息只显示一次）', '最上面改成：对方头像、对方在线状态、对方心情，以及我自己的状态', '点对方的心情可以看完整内容'] },
   { v: 49, date: '12月2日', items: ['表情保存失败时会明确提示，不会再显示“已保存”', '发表情更省电：只记下用过的时间，不再重写全部表情', '500KB 以内的动图收藏后还会动；更大的会提示“存成了静态表情”'] },
@@ -448,7 +449,7 @@ async function start(role, issue, token, encodedKey) {
     actions.append(clear, save);
     const note = document.createElement('p');
     note.className = 'note';
-    note.textContent = '对方会在顶部你的名字旁边看到。';
+    note.textContent = '对方会在聊天顶部看到。';
     menu.append(grid, input, durations, actions, note);
     paint();
     placeMenu(menu, $('#self'), false);
@@ -2374,7 +2375,7 @@ async function start(role, issue, token, encodedKey) {
   function setTheme(value) {
     document.documentElement.dataset.theme = value;
     try { localStorage.setItem(THEME, value); } catch {}
-    document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#eef1f7' : '#0c1329';
+    document.querySelector('meta[name="theme-color"]').content = value === 'light' ? '#f3efe7' : '#1a1917';
   }
 
   function openSettings() {
