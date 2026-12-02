@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=54';
+} from './common.js?v=55';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -69,6 +69,7 @@ const FONT = 'notes-font';
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 55, date: '12月2日', items: ['对方改了心情，聊天里会出现一行小字提醒（比如“xx 把心情改成 🍜 饿了 · 15:58”），点一下能看完整心情', '这行提醒只在自己手机上显示，不会多发请求；心情消失后提醒也会消失'] },
   { v: 54, date: '12月2日', items: ['退出改名为“在这台设备上退出（紧急脱险）”，点第一下会说明后果，再点一次才退出', '退出时会清掉这台手机上和聊天有关的所有东西（链接、密码、缓存、心情等），聊天内容立刻从屏幕上消失；表情包收藏保留', '开了进入密码的话，连续输错 5 次会自动紧急脱险'] },
   { v: 53, date: '12月2日', items: ['设置分成“外观”和“隐私和提醒”两组，深色模式、密码、通知、角标都改成开关，一眼看出开没开', '新增字体大小：小 / 标准 / 大（只影响这台手机）', '“在这台设备上退出”要点两次才会退出，防止误点'] },
   { v: 52, date: '12月2日', items: ['新风格：哑光纸感，去掉了网格、金属和发光', '深色是暖炭黑，浅色是米白纸色，背景带细颗粒', '我的气泡换成墨绿色'] },
@@ -539,7 +540,11 @@ async function start(role, issue, token, encodedKey) {
     const latest = newest(theirs);
     if (latest) {
       const data = await openPresence(latest);
-      if (data) otherPresence = { seen: latest.updated, on: !!data.on, opens: Array.isArray(data.opens) ? data.opens.filter(Number.isFinite) : [], mood: data.mood || null };
+      if (data) {
+        const before = otherPresence?.mood?.at;
+        otherPresence = { seen: latest.updated, on: !!data.on, opens: Array.isArray(data.opens) ? data.opens.filter(Number.isFinite) : [], mood: data.mood || null };
+        if (otherPresence.mood?.at !== before) render(); // their new mood shows as a line in the chat
+      }
     }
     updateHeader();
   }
@@ -1980,6 +1985,20 @@ async function start(role, issue, token, encodedKey) {
     return meta;
   }
 
+  let moodLi = null;
+  function moodNote() {
+    const mood = otherPresence?.mood, text = moodText(mood);
+    if (!text || !Number.isFinite(mood.at)) return null;
+    if (!moodLi) {
+      moodLi = document.createElement('li');
+      moodLi.className = 'event';
+      moodLi.addEventListener('click', showTheirMood);
+    }
+    const label = `${nameOf(other)} 把心情改成 ${text} · ${timeOf(mood.at)}`;
+    if (moodLi.textContent !== label) moodLi.textContent = label;
+    return { at: mood.at, li: moodLi };
+  }
+
   function dayNode(label) {
     if (!dayNodes.has(label)) {
       const li = document.createElement('li');
@@ -2008,11 +2027,21 @@ async function start(role, issue, token, encodedKey) {
       const answered = m.payload?.swap && lastImage[m.from === 'a' ? 'b' : 'a'] >= m.sentAt; // same second counts: times are whole seconds
       m.swapState = !m.payload?.swap ? '' : answered ? 'done' : m.from === role ? 'waiting' : 'locked';
     }
+    // Their latest mood, as a quiet line in the chat at the time they set it (only on this phone; no extra requests).
+    const moodLine = moodNote();
+    const placeMood = () => {
+      const day = dayOf(moodLine.at);
+      if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
+      nodes.push(moodLine.li);
+      moodLine.placed = true;
+    };
     all.forEach((m, index) => {
+      if (moodLine && !moodLine.placed && moodLine.at <= m.sentAt) placeMood();
       const day = dayOf(m.sentAt);
       if (day !== lastDay) { nodes.push(dayNode(day)); lastDay = day; }
       const joined = (a, b) => Boolean(a && b && !a.pending && !b.pending && b.from === a.from
-        && b.sentAt - a.sentAt < 3 * MINUTE && dayOf(a.sentAt) === dayOf(b.sentAt) && (a.readAt ? 1 : 0) === (b.readAt ? 1 : 0));
+        && b.sentAt - a.sentAt < 3 * MINUTE && dayOf(a.sentAt) === dayOf(b.sentAt) && (a.readAt ? 1 : 0) === (b.readAt ? 1 : 0)
+        && !(moodLine && a.sentAt < moodLine.at && moodLine.at <= b.sentAt)); // the mood line splits a run
       const view = ensureView(m);
       view.li.classList.toggle('grouped', joined(m, all[index + 1]));
       view.li.classList.toggle('follow', joined(all[index - 1], m));
@@ -2020,6 +2049,7 @@ async function start(role, issue, token, encodedKey) {
       updateView(view, m);
       nodes.push(view.li);
     });
+    if (moodLine && !moodLine.placed) placeMood();
     nodes.forEach((node, index) => { if (list.children[index] !== node) list.insertBefore(node, list.children[index] || null); });
     while (list.children.length > nodes.length) list.lastChild.remove();
     const keep = new Set(all.map(m => m.key));
