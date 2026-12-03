@@ -179,6 +179,7 @@ header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .quote { display: block; font-size: .8rem; line-height: 1.4; margin: 0 0 .35rem; padding: .3rem .55rem; border-left: 3px solid currentColor; border-radius: .4rem; background: color-mix(in srgb, currentColor 10%, transparent); opacity: .85; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .bubble.has-image .quote { margin: .2rem .2rem .35rem; }
 .quote b { font-weight: 600; margin-right: .3em; }
+.quote.gone { font-style: italic; opacity: .6; }
 .reacts { position: absolute; bottom: -.7rem; right: .4rem; padding: .05rem .35rem; border-radius: 999px; background: var(--raised); border: 1px solid var(--line); font-size: .85rem; line-height: 1.4; box-shadow: var(--shadow); animation: pop .25s cubic-bezier(.3, 1.6, .5, 1); }
 .msg[data-mine="false"] .reacts { right: auto; left: .4rem; }
 .msg:has(.reacts) small { margin-top: .55rem; }
@@ -290,7 +291,7 @@ textarea:focus { border-color: var(--accent); outline: none; }
 @keyframes fade { from { opacity: 0; } }
 
 /* Privacy: when the window is not in front, hide the conversation. */
-body.veiled #messages { visibility: hidden; }
+body.veiled #messages, body.veiled #viewer, body.veiled #preview { visibility: hidden; }
 #veil {
   position: absolute;
   inset: 0;
@@ -394,6 +395,7 @@ main::before {
 /* Rows get a fixed height from the panel width (4 columns, 3 gaps, .4rem padding): iPhone Safari sized
    aspect-ratio cells wrongly on first open and stacked rows on top of each other. */
 .sticker-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); grid-auto-rows: calc((100cqw - 1.45rem) / 4); gap: .35rem; padding: .2rem .2rem .4rem; }
+@container (min-width: 30rem) { .sticker-grid { grid-template-columns: repeat(auto-fill, 5.6rem); grid-auto-rows: 5.6rem; justify-content: start; } }
 #app .sticker-panel .sticker-cell { min-height: 0; width: 100%; height: 100%; overflow: hidden; padding: .3rem; border-radius: .7rem; display: grid; place-items: center; background: color-mix(in srgb, var(--text) 5%, transparent) !important; border: 2px solid transparent; box-shadow: none !important; text-shadow: none !important; color: var(--muted); font-size: .8rem; font-weight: 500; -webkit-touch-callout: none; user-select: none; -webkit-user-select: none; }
 .sticker-cell img { position: absolute; inset: .3rem; width: calc(100% - .6rem); height: calc(100% - .6rem); object-fit: contain; pointer-events: none; }
 .sticker-cell[data-pinned]::after { content: "📌"; position: absolute; top: .1rem; right: .15rem; font-size: .65rem; }
