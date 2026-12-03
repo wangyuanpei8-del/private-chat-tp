@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=66';
+} from './common.js?v=67';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 67, date: '12月4日', items: ['修好换头像时，换下来的那张没有留在“最近两张”里的问题'] },
   { v: 66, date: '12月4日', items: ['更换头像只能上传自己的图片，不再提供默认小动物', '最近上传过的两张头像会留在选择框里，点一下就能换回去（只存在这台设备上）', '设置里“复制我的链接”挪到了“更新记录”下面'] },
   { v: 65, date: '12月3日', items: ['修好用拼音输入时，字还没选完就点“发送”，之后输入框打不进字的问题'] },
   { v: 64, date: '12月2日', items: ['打字时键盘弹起，顶部对方的头像、心情和在线状态也会一直留在屏幕上'] },
@@ -2591,8 +2592,11 @@ async function start(role, issue, token, encodedKey) {
     note.textContent = '上传自己的图片，两边都能看到。最近上传的两张会留在这里，点一下就能换回去。';
     const choose = async value => {
       note.textContent = '保存中…';
+      const previous = avatars[role];
       try {
         await saveConfig({ avatars: { ...avatars, [role]: value } });
+        // The one being replaced stays in the list too, even if it was uploaded before the list existed.
+        if (previous?.startsWith('data:image/jpeg;base64,')) rememberAvatar(previous);
         rememberAvatar(value);
         closeMenu();
       } catch {
