@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=65';
+} from './common.js?v=66';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -71,9 +71,11 @@ const OUTBOX = 'notes-outbox:'; // + room: pictures still uploading, finished on
 const THEME = 'notes-theme';
 const FONT = 'notes-font';
 const DEVICE = 'notes-device';
+const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, this device only
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 66, date: '12月4日', items: ['更换头像只能上传自己的图片，不再提供默认小动物', '最近上传过的两张头像会留在选择框里，点一下就能换回去（只存在这台设备上）', '设置里“复制我的链接”挪到了“更新记录”下面'] },
   { v: 65, date: '12月3日', items: ['修好用拼音输入时，字还没选完就点“发送”，之后输入框打不进字的问题'] },
   { v: 64, date: '12月2日', items: ['打字时键盘弹起，顶部对方的头像、心情和在线状态也会一直留在屏幕上'] },
   { v: 63, date: '12月2日', items: ['电脑和手机同时登录同一个人时：手机退到后台不会再让对方以为你下线了（电脑还开着就算在线）', '电脑上 Tide 窗口被别的窗口挡住时算“没在看”：手机照常收到通知，对方也不会看到你在线', '电脑上可以把图片直接拖进聊天发送', '修好 Mac 上用中文/日文输入法时，按回车选字会把消息直接发出去的问题'] },
@@ -2541,9 +2543,9 @@ async function start(role, issue, token, encodedKey) {
         copy.textContent = '已复制。只存在自己备忘录里，别发给任何人';
       }, () => { copy.textContent = '复制失败，再点一次试试'; });
     });
-    menu.append(copy);
     menu.append(document.createElement('hr'));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
+    menu.append(copy);
     // Signing out forgets the link on this phone, so it takes a second tap.
     const out = menuItem('在这台设备上退出（紧急脱险）', () => {
       if (out.dataset.armed) return signOut();
@@ -2569,6 +2571,14 @@ async function start(role, issue, token, encodedKey) {
     placeMenu(menu, more, true);
   }
 
+  // Your own pictures only: the last two uploads stay here (on this device) to switch back to.
+  const readRecentAvatars = () => {
+    try { return (JSON.parse(localStorage.getItem(RECENT_AVATARS)) || []).filter(v => typeof v === 'string' && v.startsWith('data:image/jpeg;base64,')).slice(0, 2); } catch { return []; }
+  };
+  const rememberAvatar = value => {
+    try { localStorage.setItem(RECENT_AVATARS, JSON.stringify([value, ...readRecentAvatars().filter(v => v !== value)].slice(0, 2))); } catch {}
+  };
+
   function openAvatars() {
     closeMenu();
     menu = document.createElement('div');
@@ -2578,28 +2588,32 @@ async function start(role, issue, token, encodedKey) {
     grid.className = 'avatar-grid';
     const note = document.createElement('p');
     note.className = 'note';
-    note.textContent = '选一个，或者上传自己的图片。两边都能看到。';
+    note.textContent = '上传自己的图片，两边都能看到。最近上传的两张会留在这里，点一下就能换回去。';
     const choose = async value => {
       note.textContent = '保存中…';
       try {
         await saveConfig({ avatars: { ...avatars, [role]: value } });
+        rememberAvatar(value);
         closeMenu();
       } catch {
         note.textContent = '保存失败，请稍后再试';
       }
     };
-    CRITTER_URLS.forEach((url, index) => {
+    // The one in use now counts as a recent upload too (set before this list existed, or on another device).
+    const current = avatars[role];
+    const recent = current?.startsWith('data:image/jpeg;base64,') ? [current, ...readRecentAvatars().filter(v => v !== current)].slice(0, 2) : readRecentAvatars();
+    for (const value of recent) {
       const button = document.createElement('button');
       button.type = 'button';
       button.className = 'pick';
-      button.setAttribute('aria-pressed', String(avatarOf(role) === url));
+      button.setAttribute('aria-pressed', String(value === current));
       const img = new Image();
-      img.src = url;
+      img.src = value;
       img.alt = '';
       button.append(img);
-      button.addEventListener('click', () => choose('d:' + index));
+      button.addEventListener('click', () => { if (value !== current) choose(value); else closeMenu(); });
       grid.append(button);
-    });
+    }
     const upload = document.createElement('button');
     upload.type = 'button';
     upload.className = 'pick upload';
