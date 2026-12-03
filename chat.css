@@ -35,7 +35,7 @@ html { touch-action: pan-x pan-y; }
   --raised: #fbf9f5;
   --line: #ddd5c8;
   --text: #2b2621;
-  --muted: #877d70;
+  --muted: #6b6255; /* small text readable on paper (5:1) */
   --theirs: #fdfcf9;
   --theirs-text: #2b2621;
   --mine: #355f52;
@@ -87,7 +87,7 @@ header p, small { color: var(--muted); font-size: .72rem; margin: 0; }
 header p { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 #seen { font-size: .95rem; line-height: 1.3; }
 #tagline { font-size: .78rem; line-height: 1.3; }
-#self { font-size: .68rem; line-height: 1.3; opacity: .7; }
+#self { font-size: .7rem; line-height: 1.3; opacity: .85; }
 #peer-box { position: relative; flex: none; display: flex; }
 #peer-mood { position: absolute; right: -.3rem; bottom: -.25rem; width: 1.35rem; height: 1.35rem; display: grid; place-items: center; font-size: .8rem; line-height: 1; border-radius: 50%; background: var(--raised); box-shadow: 0 0 0 1.5px var(--panel), 0 0 0 2.5px var(--line); cursor: pointer; overflow: hidden; z-index: 1; }
 #peer-mood[hidden] { display: none; }
@@ -423,7 +423,7 @@ main::before {
 .msg.named > .bubble-wrap { grid-row: 2; }
 .msg.named > .meta { grid-row: 3; }
 /* Light, small time line, so the words stand out. */
-.meta { font-size: .66rem; font-variant-numeric: tabular-nums; }
+.meta { font-size: .72rem; font-variant-numeric: tabular-nums; }
 /* Send looks idle until there is something to send. */
 #send { transition: opacity .15s, filter .15s; }
 #composer:has(#draft:placeholder-shown) #send { opacity: .5; filter: saturate(.4); }
