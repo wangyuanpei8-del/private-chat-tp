@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=67';
+} from './common.js?v=68';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 68, date: '12月4日', items: ['表情包会自动加密备份到云端：重新添加到主屏幕、紧急脱险、换手机、在电脑上打开，收藏的表情都还在', '收藏、删除、置顶会同步到你自己的所有设备；你和对方的表情包各存各的', '备份和聊天分开存，不影响收发消息的速度'] },
   { v: 67, date: '12月4日', items: ['修好换头像时，换下来的那张没有留在“最近两张”里的问题'] },
   { v: 66, date: '12月4日', items: ['更换头像只能上传自己的图片，不再提供默认小动物', '最近上传过的两张头像会留在选择框里，点一下就能换回去（只存在这台设备上）', '设置里“复制我的链接”挪到了“更新记录”下面'] },
   { v: 65, date: '12月3日', items: ['修好用拼音输入时，字还没选完就点“发送”，之后输入框打不进字的问题'] },
@@ -300,6 +301,7 @@ async function start(role, issue, token, encodedKey) {
 
   let names = { a: '', b: '' };
   let avatars = { a: '', b: '' };
+  let stickerIssues = { a: 0, b: 0 }; // each person's sticker backup lives on its own locked issue (number in the encrypted settings)
   const avatarOf = who => avatarUrl(avatars[who], who === 'a' ? 0 : 1);
   let issueBody = '';
   let issueEtag = null;
@@ -729,6 +731,7 @@ async function start(role, issue, token, encodedKey) {
       const config = await decryptJson(key, 'pc1cfg', issueBody.slice(at + CONFIG_MARK.length).trim());
       names = { a: String(config.names?.a || '').slice(0, 30), b: String(config.names?.b || '').slice(0, 30) };
       avatars = { a: String(config.avatars?.a || ''), b: String(config.avatars?.b || '') };
+      stickerIssues = { a: Number(config.stickerIssues?.a) || 0, b: Number(config.stickerIssues?.b) || 0 };
       updateHeader();
       for (const view of views.values()) view.sig = '';
       render();
@@ -858,6 +861,7 @@ async function start(role, issue, token, encodedKey) {
     const [prefix, sealed] = (data.body || '').split(CONFIG_MARK);
     let config = {};
     if (sealed) config = await decryptJson(key, 'pc1cfg', sealed.trim()); // unreadable: stop rather than overwrite with empty settings
+    if (typeof patch === 'function') patch = patch(config); // a change that depends on what's there now
     config = { ...config, ...patch };
     const body = (prefix.trimEnd() || 'Encrypted data. Do not edit.') + '\n\n' + CONFIG_MARK + await encryptJson(key, 'pc1cfg', config);
     await api('PATCH', `${base}/${issue}`, { body });
@@ -865,6 +869,7 @@ async function start(role, issue, token, encodedKey) {
     issueEtag = null;
     if (patch.names) names = patch.names;
     if (patch.avatars) avatars = { a: patch.avatars.a || '', b: patch.avatars.b || '' };
+    stickerIssues = { a: Number(config.stickerIssues?.a) || 0, b: Number(config.stickerIssues?.b) || 0 };
     updateHeader();
     for (const view of views.values()) { view.sig = ''; view.avatarSrc = ''; }
     render();
@@ -926,22 +931,28 @@ async function start(role, issue, token, encodedKey) {
   // The comment count changed in a way `since` can't explain (a deletion, or a piece we missed).
   // Ask GraphQL for just the ids (a few KB) instead of downloading every message again (MBs with images),
   // then fetch only the comments we don't have.
-  async function reconcile() {
+  // Every comment id on an issue with its last change time: a few KB, no message bodies.
+  async function commentIds(number) {
     const [owner, name] = repo.split('/');
     const query = 'query($o:String!,$n:String!,$i:Int!,$c:String){repository(owner:$o,name:$n){issue(number:$i){comments(first:100,after:$c){pageInfo{hasNextPage endCursor}nodes{databaseId updatedAt}}}}}';
     const server = new Map();
-    // Only comments we already had when asking can be judged gone: one that arrives while the
-    // answer is on its way (polling runs beside this) is newer than the list, not deleted.
-    const asked = new Map([...comments].map(([id, c]) => [id, c.raw.updated_at]));
     let cursor = null;
     for (;;) {
-      const { data } = await api('POST', '/graphql', { query, variables: { o: owner, n: name, i: Number(issue), c: cursor } }, {}, 30000);
+      const { data } = await api('POST', '/graphql', { query, variables: { o: owner, n: name, i: Number(number), c: cursor } }, {}, 30000);
       const page = data?.data?.repository?.issue?.comments;
       if (!page) throw new Error('graphql');
       for (const node of page.nodes) server.set(node.databaseId, node.updatedAt);
       if (!page.pageInfo.hasNextPage) break;
       cursor = page.pageInfo.endCursor;
     }
+    return server;
+  }
+
+  async function reconcile() {
+    // Only comments we already had when asking can be judged gone: one that arrives while the
+    // answer is on its way (polling runs beside this) is newer than the list, not deleted.
+    const asked = new Map([...comments].map(([id, c]) => [id, c.raw.updated_at]));
+    const server = await commentIds(issue);
     let changed = false;
     for (const [id, updated] of asked) if (!server.has(id) && comments.get(id)?.raw.updated_at === updated) { comments.delete(id); changed = true; }
     const wanted = [...server].filter(([id, updated]) => comments.get(id)?.raw.updated_at !== updated).map(([id]) => id);
@@ -1584,6 +1595,159 @@ async function start(role, issue, token, encodedKey) {
   }
   // Rejects when the phone could not store it: callers undo and say so, never claim it was saved.
   const saveStickerIndex = () => cacheSet(STICKER_INDEX, stickers.map(({ data, ...rest }) => rest));
+
+  // ---------- sticker backup (encrypted, on GitHub) ----------
+  // Each sticker is one or more comments on this person's own locked issue: "pc1s {s, i, n, p}" + a piece of
+  // the encrypted sticker. Every device of this person syncs from it, so stickers survive re-adding the app,
+  // emergency exit and a new phone. Kept apart from the chat issue, so the chat never waits for it, and the
+  // cleanup and notify workflows (which only look at "pc1 " comments) leave it alone.
+  // A sticker's cloud ids are kept in the index (s.cloud); only stickers this device doesn't have yet are downloaded.
+  const STICKER_MARK = 'pc1s ';
+  const STICKER_GONE = 'stickers:gone'; // cloud comments of stickers deleted here, still to remove (offline at the time)
+  let stickerSyncing = null, stickerSyncedAt = 0;
+  const stickerLabel = () => 'pc1s|' + role;
+  const parseStickerBody = body => {
+    if (typeof body !== 'string' || !body.startsWith(STICKER_MARK)) return null;
+    const newline = body.indexOf('\n');
+    try {
+      const meta = JSON.parse(body.slice(STICKER_MARK.length, newline));
+      return typeof meta.s === 'string' ? { meta, chunk: body.slice(newline + 1).trim() } : null;
+    } catch { return null; }
+  };
+
+  async function stickerIssue(create) {
+    if (stickerIssues[role] || !create) return stickerIssues[role];
+    const { data } = await api('POST', `/repos/${repo}/issues`, { title: 'notes', body: 'Encrypted data. Do not edit.' });
+    await api('PUT', `/repos/${repo}/issues/${data.number}/lock`, { lock_reason: 'off-topic' }).catch(() => {});
+    await api('PATCH', `/repos/${repo}/issues/${data.number}`, { state: 'closed', state_reason: 'completed' }).catch(() => {});
+    // Another of my devices may have made one meanwhile: keep the first one written down.
+    await saveConfig(config => ({ stickerIssues: { ...config.stickerIssues, [role]: Number(config.stickerIssues?.[role]) || data.number } }));
+    return stickerIssues[role];
+  }
+
+  async function uploadSticker(sticker, number) {
+    const cipher = await encryptBytes(key, stickerLabel(), packPayload({ id: sticker.id, hash: sticker.hash, type: sticker.type, w: sticker.w, h: sticker.h, added: sticker.added }, new Uint8Array(sticker.data)));
+    const pieces = [];
+    for (let at = 0; at < cipher.length; at += CHUNK_CHARS) pieces.push(cipher.slice(at, at + CHUNK_CHARS));
+    const ids = [], at = {};
+    for (const [i, piece] of pieces.entries()) {
+      const meta = { s: sticker.id, i, n: pieces.length };
+      if (i === 0 && sticker.pinned) meta.p = 1;
+      const { data } = await api('POST', `/repos/${repo}/issues/${number}/comments`, { body: STICKER_MARK + JSON.stringify(meta) + '\n' + piece }, {}, 60000);
+      ids.push(data.id);
+      at[data.id] = data.updated_at;
+    }
+    return { ids, at };
+  }
+
+  const deleteCloud = ids => Promise.all(ids.map(id => api('DELETE', `${base}/comments/${id}`).catch(error => { if (error.status !== 404) throw error; })));
+
+  // Bring this device and the backup together: download what's missing here, upload what's only here,
+  // drop what another device deleted. Runs in the background; at most one at a time.
+  function syncStickers(force) {
+    if (stickerSyncing) return stickerSyncing;
+    if (!force && Date.now() - stickerSyncedAt < MINUTE) return Promise.resolve();
+    stickerSyncing = (async () => {
+      await loadStickers();
+      let gone = await cacheGet(STICKER_GONE).catch(() => null) || [];
+      const number = await stickerIssue(stickers.some(s => !s.cloud) || false);
+      if (!number) return;
+      if (gone.length) { await deleteCloud(gone).then(() => { gone = []; cacheSet(STICKER_GONE, gone).catch(() => {}); }, () => {}); }
+      const server = await commentIds(number);
+      const known = new Map();
+      for (const sticker of stickers) for (const id of sticker.cloud || []) known.set(id, sticker);
+      let changed = false;
+      // Deleted on another device: every piece is gone from the backup.
+      for (const sticker of [...stickers]) {
+        if (sticker.cloud && sticker.cloudIssue !== number) { delete sticker.cloud; continue; } // backed up elsewhere: again here
+        if (sticker.cloud && !sticker.cloud.some(id => server.has(id))) {
+          stickers = stickers.filter(s => s !== sticker);
+          URL.revokeObjectURL(stickerUrls.get(sticker.id) || '');
+          stickerUrls.delete(sticker.id);
+          cacheDelete('sticker:' + sticker.id).catch(() => {});
+          changed = true;
+        }
+      }
+      // New on the backup (or a pin changed): fetch just those comments.
+      const wanted = [...server].filter(([id, at]) => !gone.includes(id) && (!known.has(id) || known.get(id).cloudAt?.[id] !== at)).map(([id]) => id);
+      const fetched = [];
+      for (let at = 0; at < wanted.length; at += 4) {
+        fetched.push(...await Promise.all(wanted.slice(at, at + 4).map(id => api('GET', `${base}/comments/${id}`, null, {}, 60000).then(r => r.data, e => { if (e.status === 404) return null; throw e; }))));
+      }
+      const groups = new Map();
+      for (const raw of fetched) {
+        const parsed = raw && parseStickerBody(raw.body);
+        if (!parsed) continue;
+        if (!groups.has(parsed.meta.s)) groups.set(parsed.meta.s, []);
+        groups.get(parsed.meta.s).push({ raw, ...parsed });
+      }
+      for (const [sid, parts] of groups) {
+        const local = stickers.find(s => s.id === sid);
+        const head = parts.find(part => !part.meta.i);
+        if (local) {
+          // Already here (or uploaded twice by two devices: keep the first, remove the rest).
+          const mine = local.cloud || [];
+          const extra = parts.filter(part => !mine.includes(part.raw.id));
+          if (mine.length && extra.length) { deleteCloud(extra.map(part => part.raw.id)).catch(() => {}); continue; }
+          if (!mine.length) { local.cloud = parts.sort((x, y) => (x.meta.i || 0) - (y.meta.i || 0)).map(part => part.raw.id); local.cloudIssue = number; }
+          if (head) local.pinned = Boolean(head.meta.p);
+          local.cloudAt = { ...local.cloudAt, ...Object.fromEntries(parts.map(part => [part.raw.id, part.raw.updated_at])) };
+          changed = true;
+          continue;
+        }
+        const n = head?.meta.n || 1;
+        const ordered = [];
+        for (const part of parts) ordered[part.meta.i || 0] = part;
+        if (ordered.length !== n || ordered.some(part => !part)) continue; // still uploading: next time
+        try {
+          const { header, data } = unpackPayload(await decryptBytes(key, stickerLabel(), ordered.map(part => part.chunk).join('')));
+          const bytes = data.slice().buffer;
+          await cacheSet('sticker:' + sid, bytes);
+          stickers.push({ id: sid, hash: header.hash, type: header.type, w: header.w, h: header.h, pinned: Boolean(head.meta.p), used: 0, added: header.added || Date.now(), data: bytes,
+            cloud: ordered.map(part => part.raw.id), cloudIssue: number, cloudAt: Object.fromEntries(ordered.map(part => [part.raw.id, part.raw.updated_at])) });
+          changed = true;
+        } catch {}
+      }
+      // Only on this device: back it up.
+      for (const sticker of stickers.filter(s => !s.cloud)) {
+        try {
+          const { ids, at } = await uploadSticker(sticker, number);
+          Object.assign(sticker, { cloud: ids, cloudAt: at, cloudIssue: number });
+          changed = true;
+        } catch { break; } // offline or limited: next time
+      }
+      if (changed) {
+        await saveStickerIndex().catch(() => {});
+        if (menu?.classList.contains('sticker-panel')) openStickers();
+      }
+      stickerSyncedAt = Date.now();
+    })().catch(() => {}).finally(() => { stickerSyncing = null; });
+    return stickerSyncing;
+  }
+
+  // Pin or unpin on the backup too (only its first piece's label changes).
+  async function pinCloud(sticker) {
+    const head = sticker.cloud?.[0];
+    if (!head) return;
+    try {
+      const { data } = await api('GET', `${base}/comments/${head}`);
+      const parsed = parseStickerBody(data.body);
+      if (!parsed) return;
+      const meta = { ...parsed.meta };
+      if (sticker.pinned) meta.p = 1; else delete meta.p;
+      const { data: saved } = await api('PATCH', `${base}/comments/${head}`, { body: STICKER_MARK + JSON.stringify(meta) + '\n' + parsed.chunk }, {}, 60000);
+      sticker.cloudAt = { ...sticker.cloudAt, [head]: saved.updated_at };
+      saveStickerIndex().catch(() => {});
+    } catch {}
+  }
+
+  async function removeCloud(sticker) {
+    if (!sticker.cloud?.length) return;
+    try { await deleteCloud(sticker.cloud); } catch {
+      const gone = await cacheGet(STICKER_GONE).catch(() => null) || [];
+      cacheSet(STICKER_GONE, [...new Set([...gone, ...sticker.cloud])]).catch(() => {});
+    }
+  }
   function stickerUrl(sticker) {
     if (!stickerUrls.has(sticker.id)) stickerUrls.set(sticker.id, URL.createObjectURL(new Blob([sticker.data], { type: sticker.type })));
     return stickerUrls.get(sticker.id);
@@ -1641,6 +1805,7 @@ async function start(role, issue, token, encodedKey) {
       if (made.flattened) showError(`这张动图太大（${Math.round(blob.size / 1024)}KB），存成了静态表情`);
       setStatus('已保存到表情', 'ok');
       if (menu?.classList.contains('sticker-panel')) openStickers();
+      syncStickers(true); // backed up right away
     } catch {
       showError('这张图片做不成表情，换一张试试');
     }
@@ -1679,6 +1844,7 @@ async function start(role, issue, token, encodedKey) {
     closeMenu();
     stickersOpening = true;
     try { await loadStickers(); } finally { stickersOpening = false; }
+    syncStickers(); // anything new from my other devices shows up in a moment
     const panelBox = document.createElement('div');
     panelBox.className = 'popover sticker-panel';
     menu = panelBox;
@@ -1720,7 +1886,7 @@ async function start(role, issue, token, encodedKey) {
       if (!sticker) return;
       const pin = menuItem(sticker.pinned ? '取消置顶' : '置顶', async () => {
         sticker.pinned = !sticker.pinned;
-        try { await saveStickerIndex(); } catch { sticker.pinned = !sticker.pinned; showError('没保存成功，请再试一次'); }
+        try { await saveStickerIndex(); pinCloud(sticker); } catch { sticker.pinned = !sticker.pinned; showError('没保存成功，请再试一次'); }
         openStickers();
       });
       let armedDelete = false;
@@ -1730,6 +1896,7 @@ async function start(role, issue, token, encodedKey) {
         URL.revokeObjectURL(stickerUrls.get(sticker.id) || '');
         stickerUrls.delete(sticker.id);
         saveStickerIndex().then(() => cacheDelete('sticker:' + sticker.id)).catch(() => showError('没删除成功，请再试一次'));
+        removeCloud(sticker);
         openStickers();
       }, true);
       const cancel = menuItem('取消', () => select(null));
@@ -2983,6 +3150,7 @@ async function start(role, issue, token, encodedKey) {
   }
   await poll();
   scrollToBottom();
+  setTimeout(() => syncStickers(true), 3000); // after the chat is up, never before
   beat(document.visibilityState === 'visible');
   announceUpdate();
 
