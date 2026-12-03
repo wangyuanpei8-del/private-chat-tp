@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=68';
+} from './common.js?v=69';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 69, date: '12月4日', items: ['消息真正出现在屏幕上才算已读：往上翻旧消息时，下面新来的消息不会提前开始 3 小时倒计时', '修好：回的图还没发出去或发送失败时，对方的换图就被解锁了', '修好：表情备份传到一半断了，会被当成已备份；现在缺了会自动补传', '设置里新增“设备与备份”一组，能看到表情备份了几张', '浅色模式里的时间、已读、在线等小字更清楚了'] },
   { v: 68, date: '12月4日', items: ['表情包会自动加密备份到云端：重新添加到主屏幕、紧急脱险、换手机、在电脑上打开，收藏的表情都还在', '收藏、删除、置顶会同步到你自己的所有设备；你和对方的表情包各存各的', '备份和聊天分开存，不影响收发消息的速度'] },
   { v: 67, date: '12月4日', items: ['修好换头像时，换下来的那张没有留在“最近两张”里的问题'] },
   { v: 66, date: '12月4日', items: ['更换头像只能上传自己的图片，不再提供默认小动物', '最近上传过的两张头像会留在选择框里，点一下就能换回去（只存在这台设备上）', '设置里“复制我的链接”挪到了“更新记录”下面'] },
@@ -354,7 +355,13 @@ async function start(role, issue, token, encodedKey) {
   const jump = $('#jump');
   let pinned = true; // user is at (or near) the bottom
   const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; pinned = true; jump.hidden = true; };
-  panel.addEventListener('scroll', () => { pinned = atBottom(); if (pinned) jump.hidden = true; }, { passive: true });
+  let readTimer = 0;
+  panel.addEventListener('scroll', () => {
+    pinned = atBottom();
+    if (pinned) jump.hidden = true;
+    clearTimeout(readTimer);
+    readTimer = setTimeout(() => markRead(), 250); // scrolled to a message: now it's read
+  }, { passive: true });
   // When the keyboard opens the conversation gets shorter: keep the latest messages in view
   // (or the same spot, if scrolled up) instead of leaving them behind the keyboard.
   let panelHeight = panel.clientHeight;
@@ -1156,10 +1163,20 @@ async function start(role, issue, token, encodedKey) {
   // Read receipts: the reader stamps meta.r (ms) on the message's first piece only. An image's other
   // pieces are large; rewriting them would upload the whole picture again over a slow link.
   // Expiry (here and in the cleanup workflow) follows the first piece.
+  // Read = actually seen: the window is in front and the bubble is on screen. Reading here starts the
+  // 3-hour countdown, so a new message below while you're scrolled up stays unread until you get to it.
+  function onScreen(message) {
+    const li = views.get(message.key)?.li;
+    if (!li?.isConnected) return false;
+    const box = li.getBoundingClientRect(), area = panel.getBoundingClientRect();
+    return box.bottom > area.top + 8 && box.top < area.bottom - 8;
+  }
+
   function markRead() {
     if (!focused() || !veil.hidden) return;
     for (const message of messages.values()) {
       if (message.from !== other || !message.complete || message.marking || message.readAt) continue;
+      if (!onScreen(message)) continue;
       const head = comments.get(message.ids[0]);
       if (!head?.meta || head.meta.r) continue;
       const stamp = Math.round(now());
@@ -1660,6 +1677,14 @@ async function start(role, issue, token, encodedKey) {
       // Deleted on another device: every piece is gone from the backup.
       for (const sticker of [...stickers]) {
         if (sticker.cloud && sticker.cloudIssue !== number) { delete sticker.cloud; continue; } // backed up elsewhere: again here
+        if (sticker.cloud && sticker.cloud.some(id => server.has(id)) && !sticker.cloud.every(id => server.has(id))) {
+          // Some pieces lost: the backup can't be restored. Remove what's left and back it up again from here.
+          deleteCloud(sticker.cloud.filter(id => server.has(id))).catch(() => {});
+          for (const id of sticker.cloud) server.delete(id);
+          delete sticker.cloud;
+          changed = true;
+          continue;
+        }
         if (sticker.cloud && !sticker.cloud.some(id => server.has(id))) {
           stickers = stickers.filter(s => s !== sticker);
           URL.revokeObjectURL(stickerUrls.get(sticker.id) || '');
@@ -1674,7 +1699,7 @@ async function start(role, issue, token, encodedKey) {
       for (let at = 0; at < wanted.length; at += 4) {
         fetched.push(...await Promise.all(wanted.slice(at, at + 4).map(id => api('GET', `${base}/comments/${id}`, null, {}, 60000).then(r => r.data, e => { if (e.status === 404) return null; throw e; }))));
       }
-      const groups = new Map();
+      const groups = new Map(), arriving = new Set();
       for (const raw of fetched) {
         const parsed = raw && parseStickerBody(raw.body);
         if (!parsed) continue;
@@ -1684,21 +1709,28 @@ async function start(role, issue, token, encodedKey) {
       for (const [sid, parts] of groups) {
         const local = stickers.find(s => s.id === sid);
         const head = parts.find(part => !part.meta.i);
+        const n = head?.meta.n || 1;
+        const ordered = [];
+        for (const part of parts) ordered[part.meta.i || 0] = part;
+        const complete = Boolean(head) && ordered.length === n && !ordered.some(part => !part);
+        if (local && !local.cloud?.length && !complete) {
+          // Half a backup (cut off while uploading). Still arriving if it's fresh; otherwise replace it from here.
+          if (parts.every(part => Date.now() - Date.parse(part.raw.created_at) > 10 * MINUTE)) deleteCloud(parts.map(part => part.raw.id)).catch(() => {});
+          else arriving.add(sid); // another device is uploading it right now: don't upload it twice
+          continue;
+        }
         if (local) {
           // Already here (or uploaded twice by two devices: keep the first, remove the rest).
           const mine = local.cloud || [];
           const extra = parts.filter(part => !mine.includes(part.raw.id));
           if (mine.length && extra.length) { deleteCloud(extra.map(part => part.raw.id)).catch(() => {}); continue; }
-          if (!mine.length) { local.cloud = parts.sort((x, y) => (x.meta.i || 0) - (y.meta.i || 0)).map(part => part.raw.id); local.cloudIssue = number; }
+          if (!mine.length) { local.cloud = ordered.map(part => part.raw.id); local.cloudIssue = number; }
           if (head) local.pinned = Boolean(head.meta.p);
           local.cloudAt = { ...local.cloudAt, ...Object.fromEntries(parts.map(part => [part.raw.id, part.raw.updated_at])) };
           changed = true;
           continue;
         }
-        const n = head?.meta.n || 1;
-        const ordered = [];
-        for (const part of parts) ordered[part.meta.i || 0] = part;
-        if (ordered.length !== n || ordered.some(part => !part)) continue; // still uploading: next time
+        if (!complete) continue; // still uploading: next time
         try {
           const { header, data } = unpackPayload(await decryptBytes(key, stickerLabel(), ordered.map(part => part.chunk).join('')));
           const bytes = data.slice().buffer;
@@ -1709,7 +1741,7 @@ async function start(role, issue, token, encodedKey) {
         } catch {}
       }
       // Only on this device: back it up.
-      for (const sticker of stickers.filter(s => !s.cloud)) {
+      for (const sticker of stickers.filter(s => !s.cloud && !arriving.has(s.id))) {
         try {
           const { ids, at } = await uploadSticker(sticker, number);
           Object.assign(sticker, { cloud: ids, cloudAt: at, cloudIssue: number });
@@ -2243,7 +2275,8 @@ async function start(role, issue, token, encodedKey) {
     let lastDay = '';
     // 换图: a swap picture unlocks once the person it was sent to sends any picture after it.
     const lastImage = { a: 0, b: 0 };
-    for (const m of all) if (m.payload?.img && !m.payload.sticker) lastImage[m.from] = Math.max(lastImage[m.from], m.sentAt);
+    // Only pictures that are really on the server: one still sending, or that failed, unlocks nothing.
+    for (const m of all) if (!m.pending && m.payload?.img && !m.payload.sticker) lastImage[m.from] = Math.max(lastImage[m.from], m.sentAt);
     for (const m of all) {
       // Stickers don't count as a picture sent back.
       const answered = m.payload?.swap && lastImage[m.from === 'a' ? 'b' : 'a'] >= m.sentAt; // same second counts: times are whole seconds
@@ -2713,7 +2746,19 @@ async function start(role, issue, token, encodedKey) {
     });
     menu.append(document.createElement('hr'));
     menu.append(menuItem('更新记录', () => { closeMenu(); showChanges(CHANGES, `更新记录（当前 v${VERSION}）`); }));
+    // Moving to a new phone: how to get in, and whether the stickers are safe yet.
+    group('设备与备份');
     menu.append(copy);
+    const backup = menuItem('表情备份', () => { backup.textContent = '表情备份 · 同步中…'; syncStickers(true).then(showBackup); });
+    const showBackup = async () => {
+      const all = await loadStickers().catch(() => []);
+      const saved = all.filter(s => s.cloud?.length).length;
+      backup.textContent = !all.length ? '表情备份 · 还没有收藏表情'
+        : saved === all.length ? `表情备份 · 已备份 ${saved}/${all.length}` : `表情备份 · 备份中 ${saved}/${all.length}（点一下继续）`;
+    };
+    showBackup();
+    menu.append(backup);
+    menu.append(document.createElement('hr'));
     // Signing out forgets the link on this phone, so it takes a second tap.
     const out = menuItem('在这台设备上退出（紧急脱险）', () => {
       if (out.dataset.armed) return signOut();
