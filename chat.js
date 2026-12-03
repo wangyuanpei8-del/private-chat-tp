@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=69';
+} from './common.js?v=70';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 70, date: '12月4日', items: ['电脑上表情面板的格子不再被撑得很大，和手机上一样大小', '看大图或发图预览时切走，图片也会被遮住；看大图时盖住的消息不会被算成已读', '引用的原消息撤回或消失后，引用处只显示“原消息已消失”，不再留着原文', '表情备份更可靠：中间缺了一片也能发现并补传，老的备份会重新核对一遍', '表情备份状态写得更清楚：正在上传、已备份几张、哪几张没传上', '自动清理删不掉消息时会如实报错，不再假装成功'] },
   { v: 69, date: '12月4日', items: ['消息真正出现在屏幕上才算已读：往上翻旧消息时，下面新来的消息不会提前开始 3 小时倒计时', '修好：回的图还没发出去或发送失败时，对方的换图就被解锁了', '修好：表情备份传到一半断了，会被当成已备份；现在缺了会自动补传', '设置里新增“设备与备份”一组，能看到表情备份了几张', '浅色模式里的时间、已读、在线等小字更清楚了'] },
   { v: 68, date: '12月4日', items: ['表情包会自动加密备份到云端：重新添加到主屏幕、紧急脱险、换手机、在电脑上打开，收藏的表情都还在', '收藏、删除、置顶会同步到你自己的所有设备；你和对方的表情包各存各的', '备份和聊天分开存，不影响收发消息的速度'] },
   { v: 67, date: '12月4日', items: ['修好换头像时，换下来的那张没有留在“最近两张”里的问题'] },
@@ -1173,7 +1174,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function markRead() {
-    if (!focused() || !veil.hidden) return;
+    if (!focused() || !veil.hidden || fullScreenPicture()) return; // a full-screen picture covers the chat
     for (const message of messages.values()) {
       if (message.from !== other || !message.complete || message.marking || message.readAt) continue;
       if (!onScreen(message)) continue;
@@ -1468,12 +1469,13 @@ async function start(role, issue, token, encodedKey) {
       flip.setAttribute('aria-pressed', String(mirror));
       trade.setAttribute('aria-pressed', String(swap));
     };
-    const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); };
+    const close = () => { closed = true; sheet.remove(); if (url) URL.revokeObjectURL(url); updateVeil(); markRead(); };
     // Shrinking starts right away; the preview shows the small copy, never the full-size photo.
     const small = compress(file);
     const send = button('发送', 'send', async () => {
       const flipped = mirror;
       sheet.remove(); // feels instant; the work below finishes in the background
+      updateVeil(); markRead();
       try {
         const picked = await small;
         if (url) URL.revokeObjectURL(url);
@@ -1486,6 +1488,7 @@ async function start(role, issue, token, encodedKey) {
     show();
     sheet.append(stage, bar);
     document.body.append(sheet);
+    updateVeil();
     try {
       ready = await small;
     } catch {
@@ -1693,6 +1696,19 @@ async function start(role, issue, token, encodedKey) {
           changed = true;
         }
       }
+      // Backups recorded before v70 may have been taken over with pieces missing: check each once.
+      for (const sticker of stickers.filter(s => s.cloud?.length && !s.cloudOk)) {
+        try {
+          const { data } = await api('GET', `${base}/comments/${sticker.cloud[0]}`, null, {}, 60000);
+          const parsed = parseStickerBody(data.body);
+          const n = parsed?.meta.n || 1;
+          if (parsed && parsed.meta.s === sticker.id && !parsed.meta.i && sticker.cloud.length === n && sticker.cloud.every(id => server.has(id))) sticker.cloudOk = true;
+          else { deleteCloud(sticker.cloud.filter(id => server.has(id))).catch(() => {}); for (const id of sticker.cloud) server.delete(id); delete sticker.cloud; }
+          changed = true;
+        } catch (error) {
+          if (error.status === 404) { delete sticker.cloud; changed = true; } else break; // offline: next time
+        }
+      }
       // New on the backup (or a pin changed): fetch just those comments.
       const wanted = [...server].filter(([id, at]) => !gone.includes(id) && (!known.has(id) || known.get(id).cloudAt?.[id] !== at)).map(([id]) => id);
       const fetched = [];
@@ -1712,7 +1728,8 @@ async function start(role, issue, token, encodedKey) {
         const n = head?.meta.n || 1;
         const ordered = [];
         for (const part of parts) ordered[part.meta.i || 0] = part;
-        const complete = Boolean(head) && ordered.length === n && !ordered.some(part => !part);
+        // Every piece 0..n-1 present (a hole in the middle must count: .some() would skip it).
+        const complete = Boolean(head) && ordered.length === n && Array.from({ length: n }, (_, i) => ordered[i]).every(part => part && (part.meta.n || 1) === n);
         if (local && !local.cloud?.length && !complete) {
           // Half a backup (cut off while uploading). Still arriving if it's fresh; otherwise replace it from here.
           if (parts.every(part => Date.now() - Date.parse(part.raw.created_at) > 10 * MINUTE)) deleteCloud(parts.map(part => part.raw.id)).catch(() => {});
@@ -1724,7 +1741,7 @@ async function start(role, issue, token, encodedKey) {
           const mine = local.cloud || [];
           const extra = parts.filter(part => !mine.includes(part.raw.id));
           if (mine.length && extra.length) { deleteCloud(extra.map(part => part.raw.id)).catch(() => {}); continue; }
-          if (!mine.length) { local.cloud = ordered.map(part => part.raw.id); local.cloudIssue = number; }
+          if (!mine.length) { local.cloud = ordered.map(part => part.raw.id); local.cloudIssue = number; local.cloudOk = true; }
           if (head) local.pinned = Boolean(head.meta.p);
           local.cloudAt = { ...local.cloudAt, ...Object.fromEntries(parts.map(part => [part.raw.id, part.raw.updated_at])) };
           changed = true;
@@ -1736,7 +1753,7 @@ async function start(role, issue, token, encodedKey) {
           const bytes = data.slice().buffer;
           await cacheSet('sticker:' + sid, bytes);
           stickers.push({ id: sid, hash: header.hash, type: header.type, w: header.w, h: header.h, pinned: Boolean(head.meta.p), used: 0, added: header.added || Date.now(), data: bytes,
-            cloud: ordered.map(part => part.raw.id), cloudIssue: number, cloudAt: Object.fromEntries(ordered.map(part => [part.raw.id, part.raw.updated_at])) });
+            cloud: ordered.map(part => part.raw.id), cloudIssue: number, cloudOk: true, cloudAt: Object.fromEntries(ordered.map(part => [part.raw.id, part.raw.updated_at])) });
           changed = true;
         } catch {}
       }
@@ -1744,7 +1761,7 @@ async function start(role, issue, token, encodedKey) {
       for (const sticker of stickers.filter(s => !s.cloud && !arriving.has(s.id))) {
         try {
           const { ids, at } = await uploadSticker(sticker, number);
-          Object.assign(sticker, { cloud: ids, cloudAt: at, cloudIssue: number });
+          Object.assign(sticker, { cloud: ids, cloudAt: at, cloudIssue: number, cloudOk: true });
           changed = true;
         } catch { break; } // offline or limited: next time
       }
@@ -1993,8 +2010,11 @@ async function start(role, issue, token, encodedKey) {
 
   function setReply(message) {
     if (!message.payload) return;
-    replyTo = { k: message.key, f: message.from, s: snippetOf(message) };
-    $('#reply-text').textContent = `回复 ${nameOf(message.from)}：${replyTo.s}`;
+    // Only which message is quoted is sent, never its words: the quote shows the original while it exists
+    // and nothing of it once it has been recalled or has expired.
+    const p = pending.get(message.key);
+    replyTo = { k: p ? 'g' + p.g : message.key, f: message.from };
+    $('#reply-text').textContent = `回复 ${nameOf(message.from)}：${snippetOf(message)}`;
     $('#reply-bar').hidden = false;
     draft.focus({ preventScroll: true });
   }
@@ -2045,7 +2065,13 @@ async function start(role, issue, token, encodedKey) {
     return svg;
   }
 
-  const bubbleSignature = m => JSON.stringify([m.complete, m.stale, m.broken, Boolean(m.payload), Boolean(m.thumb), m.reactions, names, m.swapState || '']);
+  // The quoted message's current words, or null once it is gone (recalled or expired).
+  function quoteText(reply) {
+    const original = messages.get(reply.k) || [...pending.values()].find(p => 'g' + p.g === reply.k);
+    if (!original) return null;
+    return snippetOf(original) || (original.thumb ? '[图片]' : '…');
+  }
+  const bubbleSignature = m => JSON.stringify([m.payload?.reply ? quoteText(m.payload.reply) : '', m.complete, m.stale, m.broken, Boolean(m.payload), Boolean(m.thumb), m.reactions, names, m.swapState || '']);
   const metaSignature = m => JSON.stringify([
     m.pending ? m.state + m.tries + (m.slow ? 's' : '') : 'ok', m.readAt ? 1 : 0,
     m.expiresAt && remaining(m.expiresAt), m.expiresAt && Math.round((m.expiresAt - now()) / (5 * MINUTE)),
@@ -2119,7 +2145,9 @@ async function start(role, issue, token, encodedKey) {
         quote.className = 'quote';
         const who = document.createElement('b');
         who.textContent = nameOf(payload.reply.f);
-        quote.append(who, payload.reply.s || '');
+        const text = quoteText(payload.reply);
+        quote.classList.toggle('gone', text === null);
+        quote.append(who, text ?? '原消息已消失');
         quote.addEventListener('click', event => { event.stopPropagation(); jumpTo(payload.reply.k); });
         bubble.append(quote);
       }
@@ -2333,8 +2361,10 @@ async function start(role, issue, token, encodedKey) {
     view.li.classList.add('flash');
   }
 
+  // A full-screen picture (viewer or the send preview) sits above the chat: it counts as something to hide.
+  const fullScreenPicture = () => Boolean(document.getElementById('viewer') || document.getElementById('preview'));
   function updateVeil() {
-    veil.hidden = focused() || !(messages.size + pending.size);
+    veil.hidden = focused() || !(messages.size + pending.size || fullScreenPicture());
     document.body.classList.toggle('veiled', !veil.hidden);
   }
 
@@ -2537,6 +2567,7 @@ async function start(role, issue, token, encodedKey) {
     save.addEventListener('click', event => { event.stopPropagation(); saveImage(url); });
     viewer.append(img, close, save);
     document.body.append(viewer);
+    updateVeil();
 
     const MAX = 5;
     let scale = 1, tx = 0, ty = 0;
@@ -2563,7 +2594,7 @@ async function start(role, issue, token, encodedKey) {
       if (scale <= 1) { scale = 1; tx = 0; ty = 0; }
       clamp();
     }
-    const dismiss = () => { clearTimeout(tapTimer); viewer.remove(); };
+    const dismiss = () => { clearTimeout(tapTimer); viewer.remove(); updateVeil(); markRead(); }; // the chat is in view again
 
     close.addEventListener('click', event => { event.stopPropagation(); dismiss(); });
     viewer.addEventListener('pointerdown', event => {
@@ -2749,12 +2780,15 @@ async function start(role, issue, token, encodedKey) {
     // Moving to a new phone: how to get in, and whether the stickers are safe yet.
     group('设备与备份');
     menu.append(copy);
-    const backup = menuItem('表情备份', () => { backup.textContent = '表情备份 · 同步中…'; syncStickers(true).then(showBackup); });
+    const backup = menuItem('表情备份', () => { backup.textContent = '表情备份 · 正在同步…'; syncStickers(true).then(showBackup); });
     const showBackup = async () => {
       const all = await loadStickers().catch(() => []);
-      const saved = all.filter(s => s.cloud?.length).length;
+      const saved = all.filter(s => s.cloud?.length && s.cloudOk).length;
       backup.textContent = !all.length ? '表情备份 · 还没有收藏表情'
-        : saved === all.length ? `表情备份 · 已备份 ${saved}/${all.length}` : `表情备份 · 备份中 ${saved}/${all.length}（点一下继续）`;
+        : saved === all.length ? `表情备份 · 全部 ${saved} 张已备份`
+        : stickerSyncing ? `表情备份 · 正在上传，${saved}/${all.length} 已备份`
+        : `表情备份 · ${saved}/${all.length} 已备份，还有 ${all.length - saved} 张没传上（点一下重试）`;
+      if (stickerSyncing) stickerSyncing.then(() => { if (backup.isConnected) showBackup(); });
     };
     showBackup();
     menu.append(backup);

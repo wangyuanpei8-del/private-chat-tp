@@ -39,8 +39,16 @@ jobs:
             | (if $r > 0 then ($r / 1000) + 10800 else $created + 86400 end) as $expires
             | select($expires <= now)
             | .[].id')
-          deleted=0 failed=0
+          deleted=0 gone=0 failed=0
           for id in $ids; do
-            if gh api -X DELETE "repos/$REPO/issues/comments/$id" --silent; then deleted=$((deleted + 1)); else failed=$((failed + 1)); fi
+            # 404 means someone already deleted it (recalled, or the page cleaned it up first): that is fine.
+            code=$(gh api -X DELETE "repos/$REPO/issues/comments/$id" --silent -i 2>/dev/null | awk 'NR==1 {print $2}' || true)
+            case "$code" in
+              204) deleted=$((deleted + 1)) ;;
+              404) gone=$((gone + 1)) ;;
+              *) failed=$((failed + 1)) ;;
+            esac
           done
-          echo "deleted $deleted, failed $failed (already gone counts as failed)"
+          echo "deleted $deleted, already gone $gone, failed $failed"
+          # A real failure leaves an expired message on the server: make the run show red.
+          [ "$failed" -eq 0 ]
