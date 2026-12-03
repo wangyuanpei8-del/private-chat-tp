@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=70';
+} from './common.js?v=71';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 71, date: '12月4日', items: ['点发送更跟手：输入框马上清空，只画新的一条，不再把整个聊天记录重画一遍', '往上翻看时不会再被拉回底部；没有新消息时列表完全不动', '左滑回复只在手指正常松开时触发，滑出去或被打断不会误弹键盘', '没有新消息时不再每秒整理一遍列表，打字、滑动更省力'] },
   { v: 70, date: '12月4日', items: ['电脑上表情面板的格子不再被撑得很大，和手机上一样大小', '看大图或发图预览时切走，图片也会被遮住；看大图时盖住的消息不会被算成已读', '引用的原消息撤回或消失后，引用处只显示“原消息已消失”，不再留着原文', '表情备份更可靠：中间缺了一片也能发现并补传，老的备份会重新核对一遍', '表情备份状态写得更清楚：正在上传、已备份几张、哪几张没传上', '自动清理删不掉消息时会如实报错，不再假装成功'] },
   { v: 69, date: '12月4日', items: ['消息真正出现在屏幕上才算已读：往上翻旧消息时，下面新来的消息不会提前开始 3 小时倒计时', '修好：回的图还没发出去或发送失败时，对方的换图就被解锁了', '修好：表情备份传到一半断了，会被当成已备份；现在缺了会自动补传', '设置里新增“设备与备份”一组，能看到表情备份了几张', '浅色模式里的时间、已读、在线等小字更清楚了'] },
   { v: 68, date: '12月4日', items: ['表情包会自动加密备份到云端：重新添加到主屏幕、紧急脱险、换手机、在电脑上打开，收藏的表情都还在', '收藏、删除、置顶会同步到你自己的所有设备；你和对方的表情包各存各的', '备份和聊天分开存，不影响收发消息的速度'] },
@@ -357,8 +358,13 @@ async function start(role, issue, token, encodedKey) {
   let pinned = true; // user is at (or near) the bottom
   const scrollToBottom = () => { panel.scrollTop = panel.scrollHeight; pinned = true; jump.hidden = true; };
   let readTimer = 0;
+  // Following the bottom: a move up by the reader stops it at once (even a few pixels);
+  // anything else (keyboard, content growing) keeps the generous 120 px margin.
+  let lastTop = panel.scrollTop;
   panel.addEventListener('scroll', () => {
-    pinned = atBottom();
+    const up = panel.scrollTop < lastTop - 1;
+    lastTop = panel.scrollTop;
+    pinned = up ? panel.scrollHeight - panel.scrollTop - panel.clientHeight < 4 : atBottom();
     if (pinned) jump.hidden = true;
     clearTimeout(readTimer);
     readTimer = setTimeout(() => markRead(), 250); // scrolled to a message: now it's read
@@ -999,8 +1005,7 @@ async function start(role, issue, token, encodedKey) {
       if (!resumed) { resumed = true; resumeOutbox().catch(() => {}); }
       failures = 0;
       setStatus('', 'ok');
-      sweep();
-      render();
+      if (sweep()) render();
       markRead();
     } catch (error) {
       failures++;
@@ -1149,12 +1154,15 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function sweep() {
+    let removed = false;
     for (const message of messages.values()) {
       if (message.expiresAt <= now()) {
         message.ids.forEach(id => deleteComment(id).catch(() => {}));
         messages.delete(message.key);
+        removed = true;
       }
     }
+    return removed;
   }
 
   function bodyFor(comment, meta) {
@@ -1257,14 +1265,13 @@ async function start(role, issue, token, encodedKey) {
     pending.set(p.key, p);
     lastActivity = now();
     p.slowTimer = setTimeout(() => { p.slow = true; render(); }, 2000);
-    render(true);
-    scrollToBottom();
+    pinned = true; // sending follows the conversation down: one scroll, done by render
+    render();
     deliver(p);
   }
 
   async function deliver(p) {
-    p.state = 'sending';
-    render();
+    if (p.state !== 'sending') { p.state = 'sending'; render(); } // a retry: show it's going again
     try {
       if (!p.chunks) {
         const header = { text: p.payload.text };
@@ -1425,11 +1432,13 @@ async function start(role, issue, token, encodedKey) {
     const text = draft.value.trim();
     if (!text) { if (refocus) draft.focus({ preventScroll: true }); return; }
     showError('');
-    queue({ text, reply: takeReply() });
+    // The box empties first, so the next sentence can be typed at once; then only the new bubble is drawn.
+    const reply = takeReply();
     draft.value = '';
     draft.setSelectionRange?.(0, 0); // caret back at the start of the empty box
     resize();
     if (refocus) draft.focus({ preventScroll: true }); // still inside the tap: the keyboard stays
+    queue({ text, reply });
   }
 
   // A picked photo is shown first, with a mirror switch: front-camera selfies come out flipped
@@ -2290,7 +2299,7 @@ async function start(role, issue, token, encodedKey) {
     return dayNodes.get(label);
   }
 
-  function render(force) {
+  function render() {
     if (leaving) return; // signing out: the chat stays off the screen
     const all = [...messages.values(), ...pending.values()].sort((x, y) => x.sentAt - y.sentAt);
     const unread = all.filter(m => m.from === other && !m.readAt).length;
@@ -2299,6 +2308,7 @@ async function start(role, issue, token, encodedKey) {
 
     const stick = pinned;
     const before = list.children.length;
+    const heightBefore = panel.scrollHeight;
     const nodes = [];
     let lastDay = '';
     // 换图: a swap picture unlocks once the person it was sent to sends any picture after it.
@@ -2330,7 +2340,6 @@ async function start(role, issue, token, encodedKey) {
       const view = ensureView(m);
       view.li.classList.toggle('grouped', joined(m, all[index + 1]));
       view.li.classList.toggle('follow', joined(all[index - 1], m));
-      if (force) { view.sig = ''; view.metaSig = ''; }
       updateView(view, m);
       nodes.push(view.li);
     });
@@ -2347,8 +2356,9 @@ async function start(role, issue, token, encodedKey) {
 
     empty.hidden = all.length > 0;
     if (!all.length) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
-    if (stick) scrollToBottom();
-    else if (list.children.length > before && all.length && all[all.length - 1].from === other) jump.hidden = false;
+    // Only when something was added or grew: nothing new must never move the list under the reader's finger.
+    if (stick && panel.scrollHeight !== heightBefore) scrollToBottom();
+    else if (!stick && list.children.length > before && all.length && all[all.length - 1].from === other) jump.hidden = false;
     if (list.classList.contains('no-anim')) requestAnimationFrame(() => list.classList.remove('no-anim'));
   }
 
@@ -2497,9 +2507,10 @@ async function start(role, issue, token, encodedKey) {
         li.style.transform = `translateX(${dx}px)`;
       }
     });
-    const end = () => {
+    // Only a real lift of the finger replies; a cancelled or wandering gesture just springs back.
+    const end = event => {
       clearTimeout(timer);
-      if (tracking && dx < -60) setReply(getMessage());
+      if (event.type === 'pointerup' && tracking && dx < -60) setReply(getMessage());
       tracking = false;
       reset();
     };
