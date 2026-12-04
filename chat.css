@@ -296,6 +296,14 @@ textarea:focus { border-color: var(--accent); outline: none; }
 
 /* Privacy: when the window is not in front, hide the conversation. */
 body.veiled #messages, body.veiled #viewer, body.veiled #preview { visibility: hidden; }
+/* Mood gate: the chat stays hidden until a fresh mood is set (every 3 hours). */
+body.mood-due #messages, body.mood-due #jump { visibility: hidden; }
+body.mood-due #composer { opacity: .45; }
+#mood-gate { position: absolute; inset: 0; display: grid; place-content: center; justify-items: center; text-align: center; gap: .45rem; padding: 1.5rem; background: color-mix(in srgb, var(--bg) 94%, transparent); z-index: 1; }
+#mood-gate[hidden] { display: none; }
+#mood-gate p { margin: 0; font-weight: 600; }
+#mood-gate small { color: var(--muted); }
+#mood-gate button { margin-top: .6rem; }
 #veil {
   position: absolute;
   inset: 0;

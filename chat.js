@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=73';
+} from './common.js?v=74';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 74, date: '12月4日', items: ['每 3 小时要更新一次心情：超过 3 小时没更新，聊天会先被盖住、也不能打字，更新后马上恢复', '对方的心情可以回复：点对方的心情，选“回复这条心情”，消息上会带着那条心情', '电脑上选好图片后，按 Enter 就能直接发出去'] },
   { v: 73, date: '12月4日', items: ['电脑上不用先点输入框，直接打字就能输进去；回复时按 Esc 取消', '电脑上有未读消息、Tide 又不在最前面时，标签页的小图标会出现绿点'] },
   { v: 72, date: '12月4日', items: ['顶部右边新增“连续聊天天数”小标签：两个人当天都发过消息算一天，点一下能看从哪天开始', '按东京时间算日子，两边手机看到的天数一样；断了一天就重新开始'] },
   { v: 71, date: '12月4日', items: ['点发送更跟手：输入框马上清空，只画新的一条，不再把整个聊天记录重画一遍', '往上翻看时不会再被拉回底部；没有新消息时列表完全不动', '左滑回复只在手指正常松开时触发，滑出去或被打断不会误弹键盘', '没有新消息时不再每秒整理一遍列表，打字、滑动更省力'] },
@@ -430,6 +431,7 @@ async function start(role, issue, token, encodedKey) {
     tag.hidden = !days;
     tag.textContent = `${days}天`;
     tag.setAttribute('aria-label', `已经连续聊天 ${days} 天`);
+    checkMoodGate();
   }
 
   // ---------- streak: days in a row that both people sent at least one message ----------
@@ -488,12 +490,28 @@ async function start(role, issue, token, encodedKey) {
     return moodParts(mood).filter(Boolean).join(' ');
   }
 
+  // Every 3 hours each person has to set their mood again before the chat shows (and before typing).
+  const MOOD_EVERY = 3 * HOUR;
+  const moodDue = () => !moodText(myMood) || !Number.isFinite(myMood.at) || now() - myMood.at >= MOOD_EVERY;
+  const moodGate = $('#mood-gate');
+  function checkMoodGate() {
+    const due = moodDue();
+    if (moodGate.hidden === !due) return;
+    moodGate.hidden = !due;
+    document.body.classList.toggle('mood-due', due);
+    form.inert = due;
+    if (due) { if (document.activeElement === draft) draft.blur(); }
+    else markRead(); // the chat is back in view
+  }
+  moodGate.querySelector('button').addEventListener('click', openMood);
+
   function setMood(mood) {
     myMood = mood || { at: now() }; // a cleared mood keeps its time, so my other phone clears too
     try { localStorage.setItem(moodKey, JSON.stringify(myMood)); } catch {}
     updateHeader();
     render();
     beat(false); // out now, not at the next heartbeat
+    checkMoodGate();
   }
 
   const MOODS = ['😊', '🥰', '😴', '🍜', '💼', '📚', '🏃', '🎮', '🎧', '🛀', '✈️', '🤒', '😭', '😡', '🤔', '🫠', '🥳', '💤'];
@@ -538,23 +556,19 @@ async function start(role, issue, token, encodedKey) {
     const save = document.createElement('button');
     save.type = 'button';
     save.textContent = '保存';
-    save.addEventListener('click', () => {
-      const text = input.value.trim().slice(0, 10);
-      closeMenu();
-      if (!emoji && !text) return setMood(null);
-      setMood({ e: emoji, t: text, until: keep ? 0 : now() + 24 * HOUR, at: now() });
-    });
-    const clear = document.createElement('button');
-    clear.type = 'button';
-    clear.className = 'choice';
-    clear.textContent = '清除';
-    clear.addEventListener('click', () => { closeMenu(); setMood(null); });
-    const actions = document.createElement('div');
-    actions.className = 'row';
-    actions.append(clear, save);
     const note = document.createElement('p');
     note.className = 'note';
-    note.textContent = '对方会在聊天顶部看到，双方聊天里也会出现一行提醒。';
+    note.textContent = '对方会在聊天顶部看到，双方聊天里也会出现一行提醒。每 3 小时要更新一次。';
+    // A mood has to be there (every 3 hours), so there is no "clear": saving needs an emoji or a few words.
+    save.addEventListener('click', () => {
+      const text = input.value.trim().slice(0, 10);
+      if (!emoji && !text) { note.textContent = '选一个表情，或者写一句'; return; }
+      closeMenu();
+      setMood({ e: emoji, t: text, until: keep ? 0 : now() + 24 * HOUR, at: now() });
+    });
+    const actions = document.createElement('div');
+    actions.className = 'row';
+    actions.append(save);
     menu.append(grid, input, durations, actions, note);
     paint();
     placeMenu(menu, $('#self'), false);
@@ -573,7 +587,12 @@ async function start(role, issue, token, encodedKey) {
     const note = document.createElement('p');
     note.className = 'note';
     note.textContent = mood.until ? `${timeOf(mood.at)} 设置，${remaining(mood.until).replace('消失', '自动消失')}` : `${timeOf(mood.at)} 设置`;
-    menu.append(line, note);
+    const answer = document.createElement('button');
+    answer.type = 'button';
+    answer.className = 'choice';
+    answer.textContent = '回复这条心情';
+    answer.addEventListener('click', () => { closeMenu(); setMoodReply(text); });
+    menu.append(line, note, answer);
     placeMenu(menu, $('#seen').hidden ? $('#peer-box') : $('#seen'), false);
   }
   $('#seen').addEventListener('click', showTheirMood);
@@ -1239,7 +1258,7 @@ async function start(role, issue, token, encodedKey) {
   }
 
   function markRead() {
-    if (!focused() || !veil.hidden || fullScreenPicture()) return; // a full-screen picture covers the chat
+    if (!focused() || !veil.hidden || fullScreenPicture() || moodDue()) return; // a full-screen picture or the mood gate covers the chat
     for (const message of messages.values()) {
       if (message.from !== other || !message.complete || message.marking || message.readAt) continue;
       if (!onScreen(message)) continue;
@@ -1556,6 +1575,16 @@ async function start(role, issue, token, encodedKey) {
     sheet.append(stage, bar);
     document.body.append(sheet);
     updateVeil();
+    // On a computer, Enter sends the picture (Esc cancels, as everywhere).
+    const onKey = event => {
+      if (!sheet.isConnected) return document.removeEventListener('keydown', onKey, true);
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+      event.preventDefault();
+      event.stopPropagation();
+      document.removeEventListener('keydown', onKey, true);
+      send.click();
+    };
+    document.addEventListener('keydown', onKey, true);
     try {
       ready = await small;
     } catch {
@@ -2086,6 +2115,14 @@ async function start(role, issue, token, encodedKey) {
     draft.focus({ preventScroll: true });
   }
 
+  // Answering their mood: the quote carries the mood itself (a mood isn't a message that can be recalled).
+  function setMoodReply(text) {
+    replyTo = { f: other, m: String(text).slice(0, 20) };
+    $('#reply-text').textContent = `回复 ${nameOf(other)} 的心情：${replyTo.m}`;
+    $('#reply-bar').hidden = false;
+    if (!form.inert) draft.focus({ preventScroll: true });
+  }
+
   function takeReply() {
     const reply = replyTo;
     replyTo = null;
@@ -2134,6 +2171,7 @@ async function start(role, issue, token, encodedKey) {
 
   // The quoted message's current words, or null once it is gone (recalled or expired).
   function quoteText(reply) {
+    if (reply.m) return '心情：' + String(reply.m).slice(0, 20);
     const original = messages.get(reply.k) || [...pending.values()].find(p => 'g' + p.g === reply.k);
     if (!original) return null;
     return snippetOf(original) || (original.thumb ? '[图片]' : '…');
@@ -2215,7 +2253,7 @@ async function start(role, issue, token, encodedKey) {
         const text = quoteText(payload.reply);
         quote.classList.toggle('gone', text === null);
         quote.append(who, text ?? '原消息已消失');
-        quote.addEventListener('click', event => { event.stopPropagation(); jumpTo(payload.reply.k); });
+        quote.addEventListener('click', event => { event.stopPropagation(); if (payload.reply.k) jumpTo(payload.reply.k); });
         bubble.append(quote);
       }
       if (payload.img && m.swapState === 'locked') {
