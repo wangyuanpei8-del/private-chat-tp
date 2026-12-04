@@ -460,3 +460,6 @@ main::before {
 #preview.video .note { position: absolute; left: 0; right: 0; bottom: .6rem; margin: 0; text-align: center; color: rgb(255 255 255 / .8); font-size: .85rem; pointer-events: none; }
 #preview.video .note:empty { display: none; }
 #preview[data-working] button.send { opacity: .5; }
+.bubble.video .clip.bad { cursor: default; }
+.bubble.video .clip.bad .play { display: none; }
+.bubble.video .clip.bad::after { content: attr(data-note); position: absolute; inset: auto 0 0; padding: .35rem .4rem; font-size: .7rem; text-align: center; color: #fff; background: rgb(0 0 0 / .5); }

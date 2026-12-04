@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=79';
+} from './common.js?v=80';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -80,6 +80,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 80, date: '12月5日', items: ['长按视频弹出菜单时不会顺带开始播放；电脑上双击视频不会误点 ❤️', '这台设备放不了的视频会写明“放不了，长按可保存”，不再是点了没反应', '压缩视频时切到别的 App，会提示重新发送，不会发出半截视频', '按 Esc 关掉视频预览时会释放选中的视频，不占内存'] },
   { v: 79, date: '12月5日', items: ['可以发短视频了：点图片按钮选视频，自动只取前 5 秒、压成小画质再加密发送（几秒钟处理完）', '聊天里显示封面和 ▶，点一下就地播放（有声音），再点暂停；长按可全屏播放或保存视频'] },
   { v: 78, date: '12月5日', items: ['电脑上发图预览时，用 Tab 选中“取消”等按钮再按 Enter，会执行那个按钮，不会误发照片', '心情到期被盖住时不算“正在看”，对方发消息你的手机照常收到通知；更新完心情，电脑上输入框自动回到可打字状态', 'GitHub 限流时按它给的时间等待再连，顶部显示“GitHub 暂时限流，稍后自动恢复”', '慢网打开时，已经往上翻看旧消息就不会再被拉回底部', '两个人当天第一句话同时发出时，连续天数也不会漏记'] },
   { v: 77, date: '12月4日', items: ['表情面板去掉了“最近用过”，只显示收藏的表情（置顶的在前，新加的在前）'] },
@@ -1777,6 +1778,7 @@ async function start(role, issue, token, encodedKey) {
       return b;
     };
     const close = () => { sheet.remove(); video.pause(); video.removeAttribute('src'); URL.revokeObjectURL(url); updateVeil(); markRead(); };
+    sheet.dispose = close; // Esc closes it the same way (frees the picked video)
     let working = false;
     const send = button('发送', 'send', () => {
       if (working) return;
@@ -1794,7 +1796,7 @@ async function start(role, issue, token, encodedKey) {
       }).catch(error => {
         if (!sheet.isConnected) return;
         close();
-        showError(error?.message === 'too big' ? '这段视频压缩后还是太大，剪短一点试试' : '这段视频无法处理，换一段试试');
+        showError({ 'too big': '这段视频压缩后还是太大，剪短一点试试', left: '处理视频时离开了页面，请重新发送' }[error?.message] || '这段视频无法处理，换一段试试');
       });
     });
     bar.append(button('取消', 'cancel', close), send);
@@ -1823,7 +1825,7 @@ async function start(role, issue, token, encodedKey) {
     video.preload = 'auto';
     video.src = url;
     // Kept in the page (but invisible) so every browser keeps decoding frames.
-    video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    video.style.cssText = 'position:fixed;left:0;top:0;width:16px;height:16px;opacity:.01;pointer-events:none;z-index:0';
     document.body.append(video);
     let audio = null, context = null;
     try {
@@ -1884,20 +1886,34 @@ async function start(role, issue, token, encodedKey) {
         const done = new Promise(resolve => { recorder.onstop = resolve; });
         const from = video.currentTime;
         recorder.start(1000);
+        let left = false;
         await new Promise(resolve => {
+          let over = false;
+          const finish = () => {
+            if (over) return;
+            over = true;
+            clearTimeout(giveUp);
+            document.removeEventListener('visibilitychange', away);
+            resolve();
+          };
+          // Leaving the app freezes the clip mid-way: stop and ask to send again rather than send a broken one.
+          const away = () => { if (document.hidden) { left = true; finish(); } };
+          document.addEventListener('visibilitychange', away);
           const end = from + VIDEO_SECONDS;
-          const giveUp = setTimeout(resolve, (VIDEO_SECONDS + 4) * 1000);
+          const giveUp = setTimeout(finish, (VIDEO_SECONDS + 4) * 1000);
           const step = () => {
-            if (video.ended || video.currentTime >= end) { clearTimeout(giveUp); return resolve(); }
+            if (over) return;
+            if (video.ended || video.currentTime >= end) return finish();
             draw.drawImage(video, 0, 0, w, h);
             requestAnimationFrame(step);
           };
-          video.addEventListener('ended', () => { clearTimeout(giveUp); resolve(); }, { once: true });
+          video.addEventListener('ended', finish, { once: true });
           step();
         });
         recorder.stop();
         await done;
         canvas.width = 0;
+        if (left) throw new Error('left');
         const type = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
         const blob = new Blob(parts, { type });
         if (!blob.size) throw new Error('empty');
@@ -2530,13 +2546,19 @@ async function start(role, issue, token, encodedKey) {
           play.className = 'play';
           play.setAttribute('aria-hidden', 'true');
           box.append(video, play);
+          // A long press opens the menu; lifting the finger afterwards must not start the clip.
+          let downAt = 0;
+          box.addEventListener('pointerdown', () => { downAt = Date.now(); });
           box.addEventListener('click', event => {
             event.stopPropagation();
+            if (menu || Date.now() - downAt > 450 || box.classList.contains('bad')) return;
             if (video.paused) { pauseClips(video); video.muted = false; video.play().catch(() => { video.muted = true; video.play().catch(() => {}); }); } else video.pause();
           });
           video.addEventListener('play', () => box.classList.add('playing'));
           video.addEventListener('pause', () => box.classList.remove('playing'));
           video.addEventListener('ended', () => { box.classList.remove('playing'); video.currentTime = 0; });
+          // e.g. a webm from an older computer browser on an iPhone: say so instead of a dead ▶.
+          video.addEventListener('error', () => { box.classList.add('bad'); box.dataset.note = '这台设备放不了，长按可保存'; });
           view.clip = box;
         }
         bubble.append(view.clip);
@@ -2873,7 +2895,7 @@ async function start(role, issue, token, encodedKey) {
     });
     li.addEventListener('dblclick', event => {
       const m = getMessage();
-      if (m.from !== other || !m.payload || event.target.closest('img, .quote')) return;
+      if (m.from !== other || !m.payload || event.target.closest('img, .quote, .clip')) return;
       window.getSelection()?.removeAllRanges();
       react(m, '❤️');
     });
@@ -2926,7 +2948,7 @@ async function start(role, issue, token, encodedKey) {
   document.addEventListener('keydown', event => {
     if (event.key !== 'Escape' || locked) return;
     const covered = menu || $('#viewer') || $('#preview');
-    if (covered) { closeMenu(); $('#viewer')?.remove(); $('#preview')?.remove(); updateVeil(); markRead(); }
+    if (covered) { closeMenu(); $('#viewer')?.remove(); const sheet = $('#preview'); sheet?.dispose ? sheet.dispose() : sheet?.remove(); updateVeil(); markRead(); }
     else if (!$('#reply-bar').hidden) takeReply(); // Esc also drops a reply that's being written
   });
   // On a computer: just start typing. A key pressed anywhere outside a text field goes into the message box.
