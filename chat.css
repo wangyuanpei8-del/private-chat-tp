@@ -463,3 +463,6 @@ main::before {
 .bubble.video .clip.bad { cursor: default; }
 .bubble.video .clip.bad .play { display: none; }
 .bubble.video .clip.bad::after { content: attr(data-note); position: absolute; inset: auto 0 0; padding: .35rem .4rem; font-size: .7rem; text-align: center; color: #fff; background: rgb(0 0 0 / .5); }
+/* Full screen: the whole picture, black bars where the shape differs (never cropped). */
+.bubble.video video:fullscreen { object-fit: contain; background: #000; border-radius: 0; }
+.bubble.video video:-webkit-full-screen { object-fit: contain; background: #000; border-radius: 0; }
