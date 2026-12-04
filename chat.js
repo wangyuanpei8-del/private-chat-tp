@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=74';
+} from './common.js?v=75';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 75, date: '12月4日', items: ['右上角新增心情倒计时“⏳2:15”：离下次必须更新心情还有多久，最后 15 分钟变红；点一下能看到两个人各自还剩多久', '时间一到，聊天马上盖住等你更新，不再晚几十秒'] },
   { v: 74, date: '12月4日', items: ['每 3 小时要更新一次心情：超过 3 小时没更新，聊天会先被盖住、也不能打字，更新后马上恢复', '对方的心情可以回复：点对方的心情，选“回复这条心情”，消息上会带着那条心情', '电脑上选好图片后，按 Enter 就能直接发出去'] },
   { v: 73, date: '12月4日', items: ['电脑上不用先点输入框，直接打字就能输进去；回复时按 Esc 取消', '电脑上有未读消息、Tide 又不在最前面时，标签页的小图标会出现绿点'] },
   { v: 72, date: '12月4日', items: ['顶部右边新增“连续聊天天数”小标签：两个人当天都发过消息算一天，点一下能看从哪天开始', '按东京时间算日子，两边手机看到的天数一样；断了一天就重新开始'] },
@@ -431,6 +432,13 @@ async function start(role, issue, token, encodedKey) {
     tag.hidden = !days;
     tag.textContent = `${days}天`;
     tag.setAttribute('aria-label', `已经连续聊天 ${days} 天`);
+    // How long until I have to set my mood again: its own small tag, nothing else moves.
+    const left = moodLeft(myMood);
+    const clock = $('#mood-left');
+    clock.hidden = left <= 0;
+    clock.textContent = left > 0 ? leftText(left) : '';
+    clock.classList.toggle('soon', left > 0 && left < 15 * MINUTE);
+    clock.setAttribute('aria-label', `离下次必须更新心情还有 ${clock.textContent}`);
     checkMoodGate();
   }
 
@@ -494,8 +502,31 @@ async function start(role, issue, token, encodedKey) {
   const MOOD_EVERY = 3 * HOUR;
   const moodDue = () => !moodText(myMood) || !Number.isFinite(myMood.at) || now() - myMood.at >= MOOD_EVERY;
   const moodGate = $('#mood-gate');
+  const moodLeft = mood => moodText(mood) && Number.isFinite(mood.at) ? mood.at + MOOD_EVERY - now() : 0;
+  const leftText = ms => ms >= HOUR ? `${Math.floor(ms / HOUR)}:${String(Math.floor(ms % HOUR / MINUTE)).padStart(2, '0')}` : `${Math.max(1, Math.ceil(ms / MINUTE))}分`;
+  // Tap the clock: both people's time left.
+  $('#mood-left').addEventListener('click', () => {
+    closeMenu();
+    menu = document.createElement('div');
+    menu.className = 'popover settings';
+    const row = (who, mood) => {
+      const line = document.createElement('p');
+      line.className = 'mood-full';
+      const left = moodLeft(mood);
+      line.textContent = `${who}：` + (left > 0 ? `还剩 ${leftText(left)}` : '该更新心情了');
+      return line;
+    };
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = '每 3 小时要更新一次心情，到时间聊天会先被盖住。';
+    menu.append(row('我', myMood), row(nameOf(other), otherPresence?.mood), note);
+    placeMenu(menu, $('#mood-left'), true);
+  });
+  let gateTimer = 0;
   function checkMoodGate() {
     const due = moodDue();
+    clearTimeout(gateTimer);
+    if (!due) gateTimer = setTimeout(updateHeader, Math.min(myMood.at + MOOD_EVERY - now() + 300, 60 * MINUTE)); // on time, not up to 30 s late
     if (moodGate.hidden === !due) return;
     moodGate.hidden = !due;
     document.body.classList.toggle('mood-due', due);
@@ -2451,8 +2482,8 @@ async function start(role, issue, token, encodedKey) {
       }
     }
 
-    empty.hidden = all.length > 0;
-    if (!all.length) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
+    empty.hidden = all.length + moodLines.length > 0; // a mood line is something to show too
+    if (empty.hidden === false) showEmpty('这里暂时没有消息', '已读消息 3 小时后自动删除，未读消息 24 小时后自动删除。');
     // Only when something was added or grew: nothing new must never move the list under the reader's finger.
     if (stick && panel.scrollHeight !== heightBefore) scrollToBottom();
     else if (!stick && list.children.length > before && all.length && all[all.length - 1].from === other) jump.hidden = false;
