@@ -15,14 +15,14 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=73">
+  <link rel="stylesheet" href="chat.css?v=74">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; const f = localStorage.getItem('notes-font'); if (f) document.documentElement.dataset.font = f; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=73"></script>
+  <script type="module" src="chat.js?v=74"></script>
 </head>
 <body>
   <main id="app">
@@ -50,6 +50,12 @@
     </section>
 
     <button id="jump" type="button" hidden>新消息 ↓</button>
+
+    <div id="mood-gate" hidden>
+      <p>超过 3 小时没更新心情了</p>
+      <small>更新一下心情，就能继续看聊天和打字</small>
+      <button type="button">更新心情</button>
+    </div>
 
     <div id="veil" hidden aria-hidden="true">
       <p>窗口不在前台，消息已遮住</p>
