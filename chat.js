@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=71';
+} from './common.js?v=72';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 72, date: '12月4日', items: ['顶部右边新增“连续聊天天数”小标签：两个人当天都发过消息算一天，点一下能看从哪天开始', '按东京时间算日子，两边手机看到的天数一样；断了一天就重新开始'] },
   { v: 71, date: '12月4日', items: ['点发送更跟手：输入框马上清空，只画新的一条，不再把整个聊天记录重画一遍', '往上翻看时不会再被拉回底部；没有新消息时列表完全不动', '左滑回复只在手指正常松开时触发，滑出去或被打断不会误弹键盘', '没有新消息时不再每秒整理一遍列表，打字、滑动更省力'] },
   { v: 70, date: '12月4日', items: ['电脑上表情面板的格子不再被撑得很大，和手机上一样大小', '看大图或发图预览时切走，图片也会被遮住；看大图时盖住的消息不会被算成已读', '引用的原消息撤回或消失后，引用处只显示“原消息已消失”，不再留着原文', '表情备份更可靠：中间缺了一片也能发现并补传，老的备份会重新核对一遍', '表情备份状态写得更清楚：正在上传、已备份几张、哪几张没传上', '自动清理删不掉消息时会如实报错，不再假装成功'] },
   { v: 69, date: '12月4日', items: ['消息真正出现在屏幕上才算已读：往上翻旧消息时，下面新来的消息不会提前开始 3 小时倒计时', '修好：回的图还没发出去或发送失败时，对方的换图就被解锁了', '修好：表情备份传到一半断了，会被当成已备份；现在缺了会自动补传', '设置里新增“设备与备份”一组，能看到表情备份了几张', '浅色模式里的时间、已读、在线等小字更清楚了'] },
@@ -304,6 +305,8 @@ async function start(role, issue, token, encodedKey) {
 
   let names = { a: '', b: '' };
   let avatars = { a: '', b: '' };
+  // Days in a row that both people sent something: { start, end, a, b } (dates on Tokyo time) in the encrypted settings.
+  let streak = {};
   let stickerIssues = { a: 0, b: 0 }; // each person's sticker backup lives on its own locked issue (number in the encrypted settings)
   const avatarOf = who => avatarUrl(avatars[who], who === 'a' ? 0 : 1);
   let issueBody = '';
@@ -421,7 +424,56 @@ async function start(role, issue, token, encodedKey) {
       self.append(hint);
     }
     self.hidden = false;
+    const days = streakDays();
+    const tag = $('#streak');
+    tag.hidden = !days;
+    tag.textContent = `${days}天`;
+    tag.setAttribute('aria-label', `已经连续聊天 ${days} 天`);
   }
+
+  // ---------- streak: days in a row that both people sent at least one message ----------
+  // One shared calendar for both phones (Tokyo time), so midnight is the same moment for both.
+  const dayFormat = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Tokyo' });
+  const dayKey = t => dayFormat.format(t); // YYYY-MM-DD
+  const dayGap = (x, y) => Math.round((Date.parse(y) - Date.parse(x)) / 86400000);
+  function streakDays() {
+    if (!streak.start || !streak.end) return 0;
+    // Yesterday still counts: today isn't over yet.
+    return dayGap(streak.end, dayKey(now())) <= 1 ? dayGap(streak.start, streak.end) + 1 : 0;
+  }
+  // At most one small settings write per person per day, after a message is already sent: never on the send path.
+  let streakBusy = false;
+  function noteStreak(sent) {
+    const today = dayKey(now());
+    const mine = sent && streak[role] !== today;
+    const unfinished = streak.a === today && streak.b === today && streak.end !== today; // both wrote at once
+    if (streakBusy || !(mine || unfinished)) return;
+    streakBusy = true;
+    saveConfig(config => {
+      const s = { ...(config.streak || {}) };
+      if (sent) s[role] = today;
+      if (s[role] === today && s[other] === today && s.end !== today) {
+        if (s.start && s.end && dayGap(s.end, today) === 1) s.end = today;
+        else { s.start = today; s.end = today; }
+      }
+      return { streak: s };
+    }).catch(() => {}).finally(() => { streakBusy = false; });
+  }
+  $('#streak').addEventListener('click', () => {
+    const days = streakDays();
+    if (!days) return;
+    closeMenu();
+    menu = document.createElement('div');
+    menu.className = 'popover settings';
+    const line = document.createElement('p');
+    line.className = 'mood-full';
+    line.textContent = `已经连续聊天 ${days} 天`;
+    const note = document.createElement('p');
+    note.className = 'note';
+    note.textContent = streak.end === dayKey(now()) ? `从 ${Number(streak.start.slice(5, 7))}月${Number(streak.start.slice(8))}日 开始，今天也算上了` : '今天两个人都发一句，就能接上';
+    menu.append(line, note);
+    placeMenu(menu, $('#streak'), false);
+  });
 
   // ---------- presence (last online, opens today) ----------
 
@@ -746,7 +798,9 @@ async function start(role, issue, token, encodedKey) {
       names = { a: String(config.names?.a || '').slice(0, 30), b: String(config.names?.b || '').slice(0, 30) };
       avatars = { a: String(config.avatars?.a || ''), b: String(config.avatars?.b || '') };
       stickerIssues = { a: Number(config.stickerIssues?.a) || 0, b: Number(config.stickerIssues?.b) || 0 };
+      streak = config.streak && typeof config.streak === 'object' ? config.streak : {};
       updateHeader();
+      noteStreak(false);
       for (const view of views.values()) view.sig = '';
       render();
     } catch {}
@@ -884,7 +938,9 @@ async function start(role, issue, token, encodedKey) {
     if (patch.names) names = patch.names;
     if (patch.avatars) avatars = { a: patch.avatars.a || '', b: patch.avatars.b || '' };
     stickerIssues = { a: Number(config.stickerIssues?.a) || 0, b: Number(config.stickerIssues?.b) || 0 };
+    streak = config.streak || {};
     updateHeader();
+    if (!patch.names && !patch.avatars) return; // nothing on the bubbles changed: no redraw
     for (const view of views.values()) { view.sig = ''; view.avatarSrc = ''; }
     render();
   }
@@ -1324,6 +1380,7 @@ async function start(role, issue, token, encodedKey) {
       clearTimeout(p.slowTimer);
       pending.delete(p.key);
       dropOutbox(p.g);
+      noteStreak(true);
       for (const raw of p.posted) if (raw) store(raw);
       commentCount = comments.size;
       issueEtag = null;
