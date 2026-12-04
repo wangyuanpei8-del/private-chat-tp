@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=81';
+} from './common.js?v=82';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -80,6 +80,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 82, date: '12月5日', items: ['电脑上全屏播放视频时显示完整画面（不再被裁掉），点画面用播放器自己的按钮控制'] },
   { v: 81, date: '12月5日', items: ['视频压缩时画面卡住，不会再把没录完整的视频发出去，会提示重新发送', '压缩中点“取消”会立刻停下，不再在后台继续压', '选很长的视频也能马上看到预览，不会先把整段读进内存', '全屏看视频时，背后的新消息不算已读；退出全屏后才算', 'GitHub 限流等待期间，切回窗口不会提前发请求', '按视频稍久一点松手也能播放（之前有一小段时间按了没反应）', '换图解锁提示改为“回张图或视频解锁”'] },
   { v: 80, date: '12月5日', items: ['长按视频弹出菜单时不会顺带开始播放；电脑上双击视频不会误点 ❤️', '这台设备放不了的视频会写明“放不了，长按可保存”，不再是点了没反应', '压缩视频时切到别的 App，会提示重新发送，不会发出半截视频', '按 Esc 关掉视频预览时会释放选中的视频，不占内存'] },
   { v: 79, date: '12月5日', items: ['可以发短视频了：点图片按钮选视频，自动只取前 5 秒、压成小画质再加密发送（几秒钟处理完）', '聊天里显示封面和 ▶，点一下就地播放（有声音），再点暂停；长按可全屏播放或保存视频'] },
@@ -2569,7 +2570,7 @@ async function start(role, issue, token, encodedKey) {
           // (Any tap without that menu plays it, however long the finger stayed.)
           box.addEventListener('click', event => {
             event.stopPropagation();
-            if (menu || box.classList.contains('bad')) return;
+            if (menu || box.classList.contains('bad') || document.fullscreenElement || document.webkitFullscreenElement) return; // full screen: the player's own controls
             if (video.paused) { pauseClips(video); video.muted = false; video.play().catch(() => { video.muted = true; video.play().catch(() => {}); }); } else video.pause();
           });
           video.addEventListener('play', () => box.classList.add('playing'));
