@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=75';
+} from './common.js?v=76';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 76, date: '12月4日', items: ['顶部右边的“连续天数”和“心情倒计时”叠到 ⋯ 下面，不再挤短左边的在线状态和心情文字'] },
   { v: 75, date: '12月4日', items: ['右上角新增心情倒计时“⏳2:15”：离下次必须更新心情还有多久，最后 15 分钟变红；点一下能看到两个人各自还剩多久', '时间一到，聊天马上盖住等你更新，不再晚几十秒'] },
   { v: 74, date: '12月4日', items: ['每 3 小时要更新一次心情：超过 3 小时没更新，聊天会先被盖住、也不能打字，更新后马上恢复', '对方的心情可以回复：点对方的心情，选“回复这条心情”，消息上会带着那条心情', '电脑上选好图片后，按 Enter 就能直接发出去'] },
   { v: 73, date: '12月4日', items: ['电脑上不用先点输入框，直接打字就能输进去；回复时按 Esc 取消', '电脑上有未读消息、Tide 又不在最前面时，标签页的小图标会出现绿点'] },
