@@ -15,14 +15,14 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icon-192.png">
   <link rel="apple-touch-icon" href="icon-180.png">
-  <link rel="stylesheet" href="chat.css?v=75">
+  <link rel="stylesheet" href="chat.css?v=76">
   <script>
     // Apply the saved theme before first paint.
     try { const t = localStorage.getItem('notes-theme'); if (t) document.documentElement.dataset.theme = t; const f = localStorage.getItem('notes-font'); if (f) document.documentElement.dataset.font = f; } catch {}
     // iPhone ignores user-scalable=no; block its pinch gesture so the chat page never zooms.
     for (const type of ['gesturestart', 'gesturechange']) document.addEventListener(type, e => e.preventDefault(), { passive: false });
   </script>
-  <script type="module" src="chat.js?v=75"></script>
+  <script type="module" src="chat.js?v=76"></script>
 </head>
 <body>
   <main id="app">
@@ -34,12 +34,15 @@
         <p id="tagline" hidden></p>
         <p id="self" hidden></p>
       </div>
-      <button id="streak" type="button" hidden></button>
-      <button id="mood-left" type="button" hidden></button>
       <span id="status" role="status" data-state="idle">等待连接</span>
-      <button id="more" class="icon" type="button" aria-label="设置" aria-haspopup="menu" aria-expanded="false" hidden>
-        <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
-      </button>
+      <!-- Menu button with the two small tags stacked under it: one narrow column, the status lines keep their width. -->
+      <span id="corner">
+        <button id="more" class="icon" type="button" aria-label="设置" aria-haspopup="menu" aria-expanded="false" hidden>
+          <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="2"/><circle cx="12" cy="12" r="2"/><circle cx="19" cy="12" r="2"/></svg>
+        </button>
+        <button id="streak" type="button" hidden></button>
+        <button id="mood-left" type="button" hidden></button>
+      </span>
     </header>
 
     <section id="conversation" aria-label="聊天" tabindex="-1">
