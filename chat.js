@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=72';
+} from './common.js?v=73';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 73, date: '12月4日', items: ['电脑上不用先点输入框，直接打字就能输进去；回复时按 Esc 取消', '电脑上有未读消息、Tide 又不在最前面时，标签页的小图标会出现绿点'] },
   { v: 72, date: '12月4日', items: ['顶部右边新增“连续聊天天数”小标签：两个人当天都发过消息算一天，点一下能看从哪天开始', '按东京时间算日子，两边手机看到的天数一样；断了一天就重新开始'] },
   { v: 71, date: '12月4日', items: ['点发送更跟手：输入框马上清空，只画新的一条，不再把整个聊天记录重画一遍', '往上翻看时不会再被拉回底部；没有新消息时列表完全不动', '左滑回复只在手指正常松开时触发，滑出去或被打断不会误弹键盘', '没有新消息时不再每秒整理一遍列表，打字、滑动更省力'] },
   { v: 70, date: '12月4日', items: ['电脑上表情面板的格子不再被撑得很大，和手机上一样大小', '看大图或发图预览时切走，图片也会被遮住；看大图时盖住的消息不会被算成已读', '引用的原消息撤回或消失后，引用处只显示“原消息已消失”，不再留着原文', '表情备份更可靠：中间缺了一片也能发现并补传，老的备份会重新核对一遍', '表情备份状态写得更清楚：正在上传、已备份几张、哪几张没传上', '自动清理删不掉消息时会如实报错，不再假装成功'] },
@@ -2361,6 +2362,7 @@ async function start(role, issue, token, encodedKey) {
     const all = [...messages.values(), ...pending.values()].sort((x, y) => x.sentAt - y.sentAt);
     const unread = all.filter(m => m.from === other && !m.readAt).length;
     document.title = unread && !focused() ? `(${unread}) ${APP_TITLE}` : APP_TITLE;
+    setTabDot(Boolean(unread) && !focused());
     updateVeil();
 
     const stick = pinned;
@@ -2417,6 +2419,31 @@ async function start(role, issue, token, encodedKey) {
     if (stick && panel.scrollHeight !== heightBefore) scrollToBottom();
     else if (!stick && list.children.length > before && all.length && all[all.length - 1].from === other) jump.hidden = false;
     if (list.classList.contains('no-anim')) requestAnimationFrame(() => list.classList.remove('no-anim'));
+  }
+
+  // The tab's little icon gets a green dot while there's something unread and Tide isn't in front.
+  const tabIcon = document.querySelector('link[rel="icon"]');
+  const plainIcon = tabIcon?.href || '';
+  let dotIcon = '', dotShown = false;
+  function setTabDot(show) {
+    if (!tabIcon || show === dotShown) return;
+    dotShown = show;
+    if (!show) { tabIcon.href = plainIcon; return; }
+    if (dotIcon) { tabIcon.href = dotIcon; return; }
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = canvas.height = 64;
+      const g = canvas.getContext('2d');
+      g.drawImage(img, 0, 0, 64, 64);
+      g.beginPath(); g.arc(48, 16, 14, 0, Math.PI * 2);
+      g.fillStyle = '#1b1a18'; g.fill();
+      g.beginPath(); g.arc(48, 16, 10.5, 0, Math.PI * 2);
+      g.fillStyle = '#5fbf8a'; g.fill();
+      dotIcon = canvas.toDataURL('image/png');
+      if (dotShown) tabIcon.href = dotIcon;
+    };
+    img.src = plainIcon;
   }
 
   function jumpTo(messageKey) {
@@ -2588,7 +2615,20 @@ async function start(role, issue, token, encodedKey) {
     }
   });
   document.addEventListener('keydown', event => {
-    if (event.key === 'Escape') { closeMenu(); $('#viewer')?.remove(); $('#preview')?.remove(); }
+    if (event.key !== 'Escape' || locked) return;
+    const covered = menu || $('#viewer') || $('#preview');
+    if (covered) { closeMenu(); $('#viewer')?.remove(); $('#preview')?.remove(); updateVeil(); markRead(); }
+    else if (!$('#reply-bar').hidden) takeReply(); // Esc also drops a reply that's being written
+  });
+  // On a computer: just start typing. A key pressed anywhere outside a text field goes into the message box.
+  document.addEventListener('keydown', event => {
+    if (locked || event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    if (matchMedia('(pointer: coarse)').matches) return; // phones: the keyboard only opens on a tap
+    if (!(event.key.length === 1 || event.key === 'Process') || event.key === ' ' && document.activeElement?.tagName === 'BUTTON') return;
+    const at = document.activeElement;
+    if (at === draft || at?.closest?.('input, textarea, select, [contenteditable]')) return;
+    if ($('#viewer') || $('#preview') || form.hidden || (menu && !menu.classList.contains('sticker-panel'))) return;
+    draft.focus({ preventScroll: true }); // the key then lands in the box
   });
   panel.addEventListener('scroll', () => { if (menu && !menu.classList.contains('settings')) closeMenu(); }, { passive: true });
 
