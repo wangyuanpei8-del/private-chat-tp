@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=80';
+} from './common.js?v=81';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -80,6 +80,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 81, date: '12月5日', items: ['视频压缩时画面卡住，不会再把没录完整的视频发出去，会提示重新发送', '压缩中点“取消”会立刻停下，不再在后台继续压', '选很长的视频也能马上看到预览，不会先把整段读进内存', '全屏看视频时，背后的新消息不算已读；退出全屏后才算', 'GitHub 限流等待期间，切回窗口不会提前发请求', '按视频稍久一点松手也能播放（之前有一小段时间按了没反应）', '换图解锁提示改为“回张图或视频解锁”'] },
   { v: 80, date: '12月5日', items: ['长按视频弹出菜单时不会顺带开始播放；电脑上双击视频不会误点 ❤️', '这台设备放不了的视频会写明“放不了，长按可保存”，不再是点了没反应', '压缩视频时切到别的 App，会提示重新发送，不会发出半截视频', '按 Esc 关掉视频预览时会释放选中的视频，不占内存'] },
   { v: 79, date: '12月5日', items: ['可以发短视频了：点图片按钮选视频，自动只取前 5 秒、压成小画质再加密发送（几秒钟处理完）', '聊天里显示封面和 ▶，点一下就地播放（有声音），再点暂停；长按可全屏播放或保存视频'] },
   { v: 78, date: '12月5日', items: ['电脑上发图预览时，用 Tab 选中“取消”等按钮再按 Enter，会执行那个按钮，不会误发照片', '心情到期被盖住时不算“正在看”，对方发消息你的手机照常收到通知；更新完心情，电脑上输入框自动回到可打字状态', 'GitHub 限流时按它给的时间等待再连，顶部显示“GitHub 暂时限流，稍后自动恢复”', '慢网打开时，已经往上翻看旧消息就不会再被拉回底部', '两个人当天第一句话同时发出时，连续天数也不会漏记'] },
@@ -1126,6 +1127,7 @@ async function start(role, issue, token, encodedKey) {
   async function poll() {
     clearTimeout(pollTimer);
     if (syncing) return;
+    if (rateUntil > Date.now()) { schedule(); return; } // GitHub asked us to wait: coming back to the window doesn't skip that
     syncing = true;
     try {
       await sync();
@@ -1746,6 +1748,7 @@ async function start(role, issue, token, encodedKey) {
   function sendVideo(file) {
     showError('');
     if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { showError('这台设备的浏览器还不能发视频'); return; }
+    if (file.size > 500 * 1024 * 1024) { showError('这段视频太大了，剪短一点再发'); return; }
     $('#preview')?.remove();
     const sheet = document.createElement('div');
     sheet.id = 'preview';
@@ -1777,7 +1780,9 @@ async function start(role, issue, token, encodedKey) {
       b.addEventListener('click', onClick);
       return b;
     };
-    const close = () => { sheet.remove(); video.pause(); video.removeAttribute('src'); URL.revokeObjectURL(url); updateVeil(); markRead(); };
+    let work = null;
+    // Done with the picked file once this closes (sent, cancelled or failed): clear the picker so it can be picked again.
+    const close = () => { work?.cancel(); sheet.remove(); video.pause(); video.removeAttribute('src'); URL.revokeObjectURL(url); fileInput.value = ''; updateVeil(); markRead(); };
     sheet.dispose = close; // Esc closes it the same way (frees the picked video)
     let working = false;
     const send = button('发送', 'send', () => {
@@ -1785,18 +1790,20 @@ async function start(role, issue, token, encodedKey) {
       working = true;
       // Started inside the tap, so the phone lets the clip play with its sound while it's recorded.
       // The sheet stays (a few seconds, the length of the clip) and says what it's doing.
-      const work = transcodeVideo(file);
+      work = transcodeVideo(file);
       sheet.dataset.working = 'true';
       send.disabled = true;
       note.textContent = '正在压缩…';
       work.then(clip => {
         if (!sheet.isConnected) return; // 取消 while it was working
+        work = null;
         close();
         queue({ text: '', img: clip, reply: takeReply() });
       }).catch(error => {
-        if (!sheet.isConnected) return;
+        if (!sheet.isConnected || error?.message === 'cancelled') return;
+        work = null;
         close();
-        showError({ 'too big': '这段视频压缩后还是太大，剪短一点试试', left: '处理视频时离开了页面，请重新发送' }[error?.message] || '这段视频无法处理，换一段试试');
+        showError({ 'too big': '这段视频压缩后还是太大，剪短一点试试', left: '处理视频时离开了页面，请重新发送', stuck: '视频播放卡住了，没压完整，请重新发送' }[error?.message] || '这段视频无法处理，换一段试试');
       });
     });
     bar.append(button('取消', 'cancel', close), send);
@@ -1838,21 +1845,26 @@ async function start(role, issue, token, encodedKey) {
       context.resume?.().catch(() => {});
     } catch { audio = null; }
     let started = video.play().catch(() => { video.muted = true; audio = null; return video.play(); });
+    let cancelled = false, cleaned = false, stopNow = null;
     const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
       video.pause();
       video.remove();
       video.removeAttribute('src');
       URL.revokeObjectURL(url);
       context?.close?.().catch(() => {});
     };
-    return (async () => {
+    const job = (async () => {
       try {
         await started;
+        if (cancelled) throw new Error('cancelled');
         if (video.readyState < 2) await new Promise((resolve, reject) => {
           video.addEventListener('loadeddata', resolve, { once: true });
           video.addEventListener('error', reject, { once: true });
           setTimeout(() => reject(new Error('slow')), 10000);
         });
+        if (cancelled) throw new Error('cancelled');
         const vw = video.videoWidth, vh = video.videoHeight;
         if (!vw || !vh) throw new Error('no picture');
         const scale = Math.min(1, 480 / Math.max(vw, vh));
@@ -1886,34 +1898,38 @@ async function start(role, issue, token, encodedKey) {
         const done = new Promise(resolve => { recorder.onstop = resolve; });
         const from = video.currentTime;
         recorder.start(1000);
-        let left = false;
-        await new Promise(resolve => {
+        // Only a clip that really reached 5 s (or its own end) is sent. Stuck, left or cancelled: nothing goes out.
+        const outcome = await new Promise(resolve => {
           let over = false;
-          const finish = () => {
+          const finish = kind => {
             if (over) return;
             over = true;
             clearTimeout(giveUp);
             document.removeEventListener('visibilitychange', away);
-            resolve();
+            video.removeEventListener('ended', ended);
+            stopNow = null;
+            resolve(kind);
           };
           // Leaving the app freezes the clip mid-way: stop and ask to send again rather than send a broken one.
-          const away = () => { if (document.hidden) { left = true; finish(); } };
+          const away = () => { if (document.hidden) finish('left'); };
+          const ended = () => finish('done');
           document.addEventListener('visibilitychange', away);
+          stopNow = () => finish('cancelled');
           const end = from + VIDEO_SECONDS;
-          const giveUp = setTimeout(finish, (VIDEO_SECONDS + 4) * 1000);
+          const giveUp = setTimeout(() => finish('stuck'), (VIDEO_SECONDS + 4) * 1000); // the picture froze
           const step = () => {
             if (over) return;
-            if (video.ended || video.currentTime >= end) return finish();
+            if (video.ended || video.currentTime >= end) return finish('done');
             draw.drawImage(video, 0, 0, w, h);
             requestAnimationFrame(step);
           };
-          video.addEventListener('ended', finish, { once: true });
+          video.addEventListener('ended', ended);
           step();
         });
         recorder.stop();
         await done;
         canvas.width = 0;
-        if (left) throw new Error('left');
+        if (outcome !== 'done') throw new Error(outcome);
         const type = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
         const blob = new Blob(parts, { type });
         if (!blob.size) throw new Error('empty');
@@ -1923,6 +1939,9 @@ async function start(role, issue, token, encodedKey) {
         cleanup();
       }
     })();
+    // 取消 stops the decoding and recording at once, not after the clip is done.
+    job.cancel = () => { if (cancelled) return; cancelled = true; stopNow?.(); cleanup(); };
+    return job;
   }
 
   // ---------- stickers (saved on this device only) ----------
@@ -2509,8 +2528,8 @@ async function start(role, issue, token, encodedKey) {
         const label = document.createElement('button');
         label.type = 'button';
         label.className = 'unlock';
-        label.textContent = '🔒 发一张图解锁';
-        label.addEventListener('click', event => { event.stopPropagation(); fileInput.click(); });
+        label.textContent = '🔒 回张图或视频解锁';
+        label.addEventListener('click', event => { event.stopPropagation(); pickFile(); });
         bubble.append(img, label);
       } else if (payload.sticker) {
         // A sticker: no bubble, its own shape, transparency kept.
@@ -2547,16 +2566,16 @@ async function start(role, issue, token, encodedKey) {
           play.setAttribute('aria-hidden', 'true');
           box.append(video, play);
           // A long press opens the menu; lifting the finger afterwards must not start the clip.
-          let downAt = 0;
-          box.addEventListener('pointerdown', () => { downAt = Date.now(); });
+          // (Any tap without that menu plays it, however long the finger stayed.)
           box.addEventListener('click', event => {
             event.stopPropagation();
-            if (menu || Date.now() - downAt > 450 || box.classList.contains('bad')) return;
+            if (menu || box.classList.contains('bad')) return;
             if (video.paused) { pauseClips(video); video.muted = false; video.play().catch(() => { video.muted = true; video.play().catch(() => {}); }); } else video.pause();
           });
           video.addEventListener('play', () => box.classList.add('playing'));
           video.addEventListener('pause', () => box.classList.remove('playing'));
           video.addEventListener('ended', () => { box.classList.remove('playing'); video.currentTime = 0; });
+          video.addEventListener('webkitendfullscreen', () => { updateVeil(); markRead(); }); // iPhone player closed
           // e.g. a webm from an older computer browser on an iPhone: say so instead of a dead ▶.
           video.addEventListener('error', () => { box.classList.add('bad'); box.dataset.note = '这台设备放不了，长按可保存'; });
           view.clip = box;
@@ -2578,7 +2597,7 @@ async function start(role, issue, token, encodedKey) {
         if (m.swapState) {
           const note = document.createElement('div');
           note.className = 'swap-note';
-          note.textContent = m.swapState === 'done' ? '已换图' : '换图 · 等对方回一张图';
+          note.textContent = m.swapState === 'done' ? '已换图' : '换图 · 等对方回图或视频';
           bubble.append(note);
         }
       }
@@ -2774,11 +2793,13 @@ async function start(role, issue, token, encodedKey) {
   }
 
   // A full-screen picture (viewer or the send preview) sits above the chat: it counts as something to hide.
-  const fullScreenPicture = () => Boolean(document.getElementById('viewer') || document.getElementById('preview'));
+  // A full-screen picture, the send preview, or a video playing full screen (browser or iPhone player) covers the chat.
+  const fullScreenPicture = () => Boolean(document.getElementById('viewer') || document.getElementById('preview') || document.fullscreenElement || document.webkitFullscreenElement
+    || [...document.querySelectorAll('#messages video')].some(v => v.webkitDisplayingFullscreen));
   function updateVeil() {
     veil.hidden = focused() || !(messages.size + pending.size || fullScreenPicture());
     document.body.classList.toggle('veiled', !veil.hidden);
-    if (!veil.hidden && !document.fullscreenElement && !document.querySelector('#messages video')?.webkitDisplayingFullscreen) pauseClips();
+    if (!veil.hidden && !document.fullscreenElement && !document.webkitFullscreenElement && ![...document.querySelectorAll('#messages video')].some(v => v.webkitDisplayingFullscreen)) pauseClips();
   }
 
   function showError(text) {
@@ -3558,15 +3579,23 @@ async function start(role, issue, token, encodedKey) {
   }
 
   const fileInput = $('#file');
-  $('#attach').addEventListener('click', () => fileInput.click());
+  // Cleared before each pick so picking the same file again still works.
+  function pickFile() { fileInput.value = ''; fileInput.click(); }
+  $('#attach').addEventListener('click', () => pickFile());
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0];
     if (!file) return;
-    if (file.type.startsWith('video/') && file.size > 300 * 1024 * 1024) { showError('这段视频太大了，剪短一点再发'); fileInput.value = ''; return; }
+    const type = file.type || (/\.(mov|mp4|m4v|webm)$/i.test(file.name) ? 'video/mp4' : 'image/jpeg');
+    if (type.startsWith('video/')) {
+      // A video is used straight from the picked file (only 5 s of it are read), not copied whole into memory.
+      // The input is cleared when the next file is picked instead, so the file stays readable meanwhile.
+      sendImage(file.type ? file : new File([file], file.name, { type }));
+      return;
+    }
     // Copy the photo into memory before anything else: on iPhone the picked file can become
     // unreadable once the input is reset, which left the preview stuck.
     try {
-      sendImage(new File([await file.arrayBuffer()], file.name || 'photo.jpg', { type: file.type || (/\.(mov|mp4|m4v|webm)$/i.test(file.name) ? 'video/mp4' : 'image/jpeg') }));
+      sendImage(new File([await file.arrayBuffer()], file.name || 'photo.jpg', { type }));
     } catch {
       showError('这张图片无法读取，换一张试试');
     } finally {
@@ -3639,6 +3668,8 @@ async function start(role, issue, token, encodedKey) {
   const look = () => { if (!attention) { attention = true; onAttention(); attentionBeat(); } };
   window.addEventListener('focus', () => { attention = true; onAttention(); attentionBeat(); });
   window.addEventListener('blur', () => { attention = false; onAttention(); attentionBeat(); });
+  // Leaving a full-screen video: the chat is in view again, so check what can be marked read.
+  for (const name of ['fullscreenchange', 'webkitfullscreenchange']) document.addEventListener(name, () => { updateVeil(); markRead(); });
   document.addEventListener('visibilitychange', () => {
     attention = document.visibilityState === 'visible';
     if (attention && hiddenSince && Date.now() - hiddenSince >= LOCK_AFTER) lock();
