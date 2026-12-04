@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=76';
+} from './common.js?v=77';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 77, date: '12月4日', items: ['表情面板去掉了“最近用过”，只显示收藏的表情（置顶的在前，新加的在前）'] },
   { v: 76, date: '12月4日', items: ['顶部右边的“连续天数”和“心情倒计时”叠到 ⋯ 下面，不再挤短左边的在线状态和心情文字'] },
   { v: 75, date: '12月4日', items: ['右上角新增心情倒计时“⏳2:15”：离下次必须更新心情还有多久，最后 15 分钟变红；点一下能看到两个人各自还剩多久', '时间一到，聊天马上盖住等你更新，不再晚几十秒'] },
   { v: 74, date: '12月4日', items: ['每 3 小时要更新一次心情：超过 3 小时没更新，聊天会先被盖住、也不能打字，更新后马上恢复', '对方的心情可以回复：点对方的心情，选“回复这条心情”，消息上会带着那条心情', '电脑上选好图片后，按 Enter 就能直接发出去'] },
@@ -1989,8 +1990,6 @@ async function start(role, issue, token, encodedKey) {
   }
 
   async function sendSticker(sticker) {
-    sticker.used = Date.now();
-    saveStickerIndex().catch(() => {}); // only the order of 最近用过; the sticker itself is safe
     const blob = new Blob([sticker.data], { type: sticker.type });
     const img = { blob, w: sticker.w, h: sticker.h };
     // A big GIF takes several comments: a tiny blurred copy goes first, like a photo.
@@ -2013,7 +2012,7 @@ async function start(role, issue, token, encodedKey) {
     return canvas.toDataURL('image/jpeg', .5);
   }
 
-  // The panel: recently used on top, then all (pinned first), ＋ 添加 last. Tap sends; long-press to pin or delete.
+  // The panel: all stickers (pinned first, then newest), ＋ 添加 last. Tap sends; long-press to pin or delete.
   let stickersOpening = false;
   async function openStickers() {
     if (stickersOpening) return; // a quick second tap must not make a second panel
@@ -2090,8 +2089,6 @@ async function start(role, issue, token, encodedKey) {
     };
     const body = document.createElement('div');
     body.className = 'sticker-body';
-    const recent = stickers.filter(s => s.used).sort((x, y) => y.used - x.used).slice(0, 8);
-    if (recent.length && stickers.length > 8) body.append(...section('最近用过', recent));
     const all = [...stickers].sort((x, y) => (y.pinned ? 1 : 0) - (x.pinned ? 1 : 0) || y.added - x.added);
     const [heading, grid] = section('我的表情', all);
     const add = document.createElement('button');
