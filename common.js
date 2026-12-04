@@ -71,6 +71,14 @@ export function makeApi(token) {
       if (!response.ok) {
         const error = new Error(data?.message || 'HTTP ' + response.status);
         error.status = response.status;
+        // Rate limited: how long GitHub asks us to wait (Retry-After, or until the quota resets), in ms.
+        if (response.status === 403 || response.status === 429) {
+          const after = Number(response.headers.get('retry-after'));
+          const reset = Number(response.headers.get('x-ratelimit-reset'));
+          if (after > 0) error.retryAfter = after * 1000;
+          else if (response.headers.get('x-ratelimit-remaining') === '0' && reset > 0) error.retryAfter = Math.max(1000, reset * 1000 - Date.now());
+          else if (/rate limit/i.test(error.message)) error.retryAfter = 60_000; // secondary limit without a hint: GitHub says wait a minute
+        }
         throw error;
       }
       return { status: response.status, headers: response.headers, data };

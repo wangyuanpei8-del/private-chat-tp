@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=77';
+} from './common.js?v=78';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -75,6 +75,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 78, date: '12月5日', items: ['电脑上发图预览时，用 Tab 选中“取消”等按钮再按 Enter，会执行那个按钮，不会误发照片', '心情到期被盖住时不算“正在看”，对方发消息你的手机照常收到通知；更新完心情，电脑上输入框自动回到可打字状态', 'GitHub 限流时按它给的时间等待再连，顶部显示“GitHub 暂时限流，稍后自动恢复”', '慢网打开时，已经往上翻看旧消息就不会再被拉回底部', '两个人当天第一句话同时发出时，连续天数也不会漏记'] },
   { v: 77, date: '12月4日', items: ['表情面板去掉了“最近用过”，只显示收藏的表情（置顶的在前，新加的在前）'] },
   { v: 76, date: '12月4日', items: ['顶部右边的“连续天数”和“心情倒计时”叠到 ⋯ 下面，不再挤短左边的在线状态和心情文字'] },
   { v: 75, date: '12月4日', items: ['右上角新增心情倒计时“⏳2:15”：离下次必须更新心情还有多久，最后 15 分钟变红；点一下能看到两个人各自还剩多久', '时间一到，聊天马上盖住等你更新，不再晚几十秒'] },
@@ -458,6 +459,9 @@ async function start(role, issue, token, encodedKey) {
   let streakBusy = false;
   function noteStreak(sent) {
     const today = dayKey(now());
+    // Two first messages of the day written at the same moment: one write can overwrite the other.
+    // A message of mine from today that the record doesn't show puts it back.
+    if (!sent && streak[role] !== today) sent = [...messages.values()].some(m => m.from === role && m.complete && dayKey(m.sentAt) === today);
     const mine = sent && streak[role] !== today;
     const unfinished = streak.a === today && streak.b === today && streak.end !== today; // both wrote at once
     if (streakBusy || !(mine || unfinished)) return;
@@ -534,7 +538,11 @@ async function start(role, issue, token, encodedKey) {
     document.body.classList.toggle('mood-due', due);
     form.inert = due;
     if (due) { if (document.activeElement === draft) draft.blur(); }
-    else markRead(); // the chat is back in view
+    else {
+      markRead(); // the chat is back in view
+      if (focused() && !matchMedia('(pointer: coarse)').matches) draft.focus({ preventScroll: true }); // computer: carry on typing
+    }
+    if (myOpensLoaded) beat(false); // whether the chat can be seen changed: tell the notify check
   }
   moodGate.querySelector('button').addEventListener('click', openMood);
 
@@ -714,12 +722,15 @@ async function start(role, issue, token, encodedKey) {
       // Looking at the chat: on screen and in front. A computer's tab stays "visible" behind other
       // windows; counting that as looking would skip the pushes to the phone.
       const on = focused();
+      // Looking = the chat itself is visible: behind the mood gate the page is open (still shown online)
+      // but nothing can be read, so the phone must still get its push.
+      const looking = on && !moodDue();
       // Same person on two devices (computer + phone) shares one record: leaving one must not
       // mark them away while the other, beating within the last minute, is still open.
       const shared = myPresence && comments.get(myPresence);
       if (!on && shared?.presence?.o === 1 && shared.presence.d && shared.presence.d !== deviceId && Date.now() - shared.updated < 65_000) return;
       // o: looking at the chat right now (plain, so the notify workflow can skip pushing to someone who is).
-      const body = PRESENCE + JSON.stringify({ f: role, o: on ? 1 : 0, d: deviceId }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens, mood: myMood });
+      const body = PRESENCE + JSON.stringify({ f: role, o: looking ? 1 : 0, d: deviceId }) + '\n' + await encryptJson(key, 'pc1p|' + role, { on, opens: myOpens, mood: myMood });
       let data = null;
       if (myPresence) {
         try {
@@ -1118,6 +1129,12 @@ async function start(role, issue, token, encodedKey) {
       markRead();
     } catch (error) {
       failures++;
+      if (error.retryAfter) {
+        rateUntil = Date.now() + Math.min(error.retryAfter, 60 * MINUTE);
+        setStatus('GitHub 暂时限流，稍后自动恢复', 'warn');
+        schedule(); // waits until GitHub says it's fine again
+        return;
+      }
       if (error.status === 401) {
         setStatus('令牌失效', 'error');
         showEmpty('GitHub 令牌已失效或被删除', '请让管理者在 setup 页面生成新链接。');
@@ -1137,8 +1154,10 @@ async function start(role, issue, token, encodedKey) {
     schedule();
   }
 
+  let rateUntil = 0; // GitHub asked us to wait until then
   function schedule() {
     clearTimeout(pollTimer);
+    if (rateUntil > Date.now()) { pollTimer = setTimeout(poll, rateUntil - Date.now() + 500); return; }
     const active = focused() && now() - lastActivity < MINUTE;
     const delay = active ? POLL_ACTIVE : focused() ? POLL_FOCUSED : document.visibilityState === 'visible' ? POLL_VISIBLE : POLL_HIDDEN;
     // After a failure, back off gently: while the page is open, never wait more than 5 s to try again.
@@ -1612,6 +1631,7 @@ async function start(role, issue, token, encodedKey) {
     const onKey = event => {
       if (!sheet.isConnected) return document.removeEventListener('keydown', onKey, true);
       if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+      if (event.target instanceof HTMLButtonElement) return; // a focused button (取消, 镜像…) does its own thing
       event.preventDefault();
       event.stopPropagation();
       document.removeEventListener('keydown', onKey, true);
@@ -3390,7 +3410,7 @@ async function start(role, issue, token, encodedKey) {
   document.addEventListener('pointerdown', look, true);
   document.addEventListener('keydown', look, true);
   veil.addEventListener('pointerdown', () => { window.focus(); attention = true; onAttention(); });
-  setInterval(() => { sweep(); render(); updateHeader(); }, 30000);
+  setInterval(() => { sweep(); render(); updateHeader(); noteStreak(false); }, 30000);
 
   setTheme(currentTheme());
   updateHeader();
@@ -3403,7 +3423,7 @@ async function start(role, issue, token, encodedKey) {
     scrollToBottom();
   }
   await poll();
-  scrollToBottom();
+  if (pinned) scrollToBottom(); // started reading older messages while it loaded: stay there
   setTimeout(() => syncStickers(true), 3000); // after the chat is up, never before
   beat(document.visibilityState === 'visible');
   announceUpdate();
