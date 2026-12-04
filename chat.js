@@ -2,7 +2,7 @@ import {
   LINK_PATTERN, DEFAULT_TITLE, decodeName, HOUR, READ_TTL, UNREAD_TTL, CHUNK_CHARS, CONFIG_MARK,
   repoFromLocation, makeApi, importKey, toBase64, fromBase64, encryptBytes, decryptBytes, encryptJson, decryptJson,
   packPayload, unpackPayload, formatBody, parseBody, expiresAt, cacheGet, cacheSet, cacheDelete,
-} from './common.js?v=78';
+} from './common.js?v=79';
 
 const $ = selector => document.querySelector(selector);
 const status = $('#status');
@@ -64,6 +64,11 @@ const BEAT = 60 * 1000;          // heartbeat while the page is visible
 const ONLINE_WINDOW = 150 * 1000; // counts as online if the last heartbeat is this recent
 const NEW_OPEN_AFTER = 60 * 1000; // back after being away this long = a new open
 const IMAGE_UPLOADS = 3; // picture pieces uploading at once (one picture is ~3): a text sent meanwhile shares the line with few
+const VIDEO_SECONDS = 5; // a short clip: only the first 5 seconds are sent
+const VIDEO_MAX = 900 * 1024; // after compression; a 5 s clip is usually ~200 KB
+// One clip plays at a time; all stop when the chat is left or covered.
+const pauseClips = (except = null) => document.querySelectorAll('#messages video').forEach(v => { if (v !== except && !v.paused) v.pause(); });
+const isVideo = payload => Boolean(payload?.img?.blob?.type?.startsWith('video/'));
 const IMAGE_BUDGET = 90 * 1024; // bytes after compression (~2–3 comments): quick on a slow link; the chat shows small tiles
 const REACTIONS = ['❤️', '😂', '👍', '😮', '😢', '🙏'];
 const SAVED_LINK = 'notes-link';
@@ -75,6 +80,7 @@ const RECENT_AVATARS = 'notes-avatars-recent'; // my last two uploaded avatars, 
 const SEEN_VERSION = 'notes-version';
 // Update notes, newest first. Shown once after an update, and kept under ⋯ → 更新记录.
 const CHANGES = [
+  { v: 79, date: '12月5日', items: ['可以发短视频了：点图片按钮选视频，自动只取前 5 秒、压成小画质再加密发送（几秒钟处理完）', '聊天里显示封面和 ▶，点一下就地播放（有声音），再点暂停；长按可全屏播放或保存视频'] },
   { v: 78, date: '12月5日', items: ['电脑上发图预览时，用 Tab 选中“取消”等按钮再按 Enter，会执行那个按钮，不会误发照片', '心情到期被盖住时不算“正在看”，对方发消息你的手机照常收到通知；更新完心情，电脑上输入框自动回到可打字状态', 'GitHub 限流时按它给的时间等待再连，顶部显示“GitHub 暂时限流，稍后自动恢复”', '慢网打开时，已经往上翻看旧消息就不会再被拉回底部', '两个人当天第一句话同时发出时，连续天数也不会漏记'] },
   { v: 77, date: '12月4日', items: ['表情面板去掉了“最近用过”，只显示收藏的表情（置顶的在前，新加的在前）'] },
   { v: 76, date: '12月4日', items: ['顶部右边的“连续天数”和“心情倒计时”叠到 ⋯ 下面，不再挤短左边的在线状态和心情文字'] },
@@ -1267,6 +1273,7 @@ async function start(role, issue, token, encodedKey) {
       const { header, data } = unpackPayload(await decryptBytes(key, 'pc1|' + meta.f, cipher));
       const payload = { text: typeof header.text === 'string' ? header.text : '', reply: header.reply || null };
       if (header.img && data.length) payload.img = { blob: new Blob([data], { type: header.img.type || 'image/jpeg' }), w: header.img.w, h: header.img.h };
+      if (payload.img && typeof header.img.poster === 'string' && header.img.poster.startsWith('data:image/jpeg')) payload.img.poster = header.img.poster;
       if (payload.img && header.swap === 1) payload.swap = true;
       if (payload.img && header.sticker === 1) payload.sticker = true;
       return payload;
@@ -1375,7 +1382,7 @@ async function start(role, issue, token, encodedKey) {
   function snippetOf(message) {
     if (!message.payload) return '';
     const text = message.payload.text.replace(/\s+/g, ' ').trim();
-    return (message.payload.sticker ? '[表情] ' : message.payload.img ? '[图片] ' : '') + (text.length > 60 ? text.slice(0, 60) + '…' : text);
+    return (message.payload.sticker ? '[表情] ' : isVideo(message.payload) ? '[视频] ' : message.payload.img ? '[图片] ' : '') + (text.length > 60 ? text.slice(0, 60) + '…' : text);
   }
 
   function queue(payload) {
@@ -1409,6 +1416,7 @@ async function start(role, issue, token, encodedKey) {
         let data;
         if (p.payload.img) {
           header.img = { type: p.payload.img.blob.type, w: p.payload.img.w, h: p.payload.img.h };
+          if (p.payload.img.poster) header.img.poster = p.payload.img.poster;
           data = new Uint8Array(await p.payload.img.blob.arrayBuffer());
         }
         const cipher = await encryptBytes(key, 'pc1|' + role, packPayload(header, data));
@@ -1573,6 +1581,7 @@ async function start(role, issue, token, encodedKey) {
   // A picked photo is shown first, with a mirror switch: front-camera selfies come out flipped
   // compared with what you saw while taking them, so those start mirrored.
   async function sendImage(file, preview = true) {
+    if (file?.type.startsWith('video/')) return sendVideo(file);
     if (!file || !file.type.startsWith('image/')) return;
     showError('');
     let mirror = await isSelfie(file);
@@ -1728,6 +1737,176 @@ async function start(role, issue, token, encodedKey) {
     base.width = 0; // let iPhone Safari free the canvas memory now
     if (!blob) throw new Error('encode failed');
     return { blob, ...size };
+  }
+
+  // ---------- short videos ----------
+  // Shown like a picture: the first 5 seconds, redrawn small and recorded again on this phone
+  // (iPhone gives H.264 mp4, other browsers mp4 or webm), then encrypted and sent in pieces.
+  function sendVideo(file) {
+    showError('');
+    if (!window.MediaRecorder || !HTMLCanvasElement.prototype.captureStream) { showError('这台设备的浏览器还不能发视频'); return; }
+    $('#preview')?.remove();
+    const sheet = document.createElement('div');
+    sheet.id = 'preview';
+    sheet.className = 'video';
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.muted = true;
+    video.loop = true;
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.autoplay = true;
+    video.src = url;
+    const stage = document.createElement('div');
+    stage.className = 'stage';
+    const note = document.createElement('p');
+    note.className = 'note';
+    stage.append(video, note);
+    video.addEventListener('loadedmetadata', () => {
+      note.textContent = video.duration > VIDEO_SECONDS + .3 ? `只发前 ${VIDEO_SECONDS} 秒` : '';
+    });
+    video.addEventListener('timeupdate', () => { if (video.currentTime > VIDEO_SECONDS) video.currentTime = 0; });
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    const button = (label, className, onClick) => {
+      const b = document.createElement('button');
+      b.type = 'button';
+      b.className = className;
+      b.textContent = label;
+      b.addEventListener('click', onClick);
+      return b;
+    };
+    const close = () => { sheet.remove(); video.pause(); video.removeAttribute('src'); URL.revokeObjectURL(url); updateVeil(); markRead(); };
+    let working = false;
+    const send = button('发送', 'send', () => {
+      if (working) return;
+      working = true;
+      // Started inside the tap, so the phone lets the clip play with its sound while it's recorded.
+      // The sheet stays (a few seconds, the length of the clip) and says what it's doing.
+      const work = transcodeVideo(file);
+      sheet.dataset.working = 'true';
+      send.disabled = true;
+      note.textContent = '正在压缩…';
+      work.then(clip => {
+        if (!sheet.isConnected) return; // 取消 while it was working
+        close();
+        queue({ text: '', img: clip, reply: takeReply() });
+      }).catch(error => {
+        if (!sheet.isConnected) return;
+        close();
+        showError(error?.message === 'too big' ? '这段视频压缩后还是太大，剪短一点试试' : '这段视频无法处理，换一段试试');
+      });
+    });
+    bar.append(button('取消', 'cancel', close), send);
+    sheet.append(stage, bar);
+    document.body.append(sheet);
+    updateVeil();
+    const onKey = event => {
+      if (!sheet.isConnected) return document.removeEventListener('keydown', onKey, true);
+      if (event.key !== 'Enter' || event.isComposing || event.keyCode === 229 || event.shiftKey) return;
+      if (event.target instanceof HTMLButtonElement) return;
+      event.preventDefault();
+      event.stopPropagation();
+      document.removeEventListener('keydown', onKey, true);
+      send.click();
+    };
+    document.addEventListener('keydown', onKey, true);
+    video.play().catch(() => {});
+  }
+
+  // Must be called from a tap: play() and the AudioContext are set up before the first await.
+  function transcodeVideo(file) {
+    const url = URL.createObjectURL(file);
+    const video = document.createElement('video');
+    video.playsInline = true;
+    video.setAttribute('playsinline', '');
+    video.preload = 'auto';
+    video.src = url;
+    // Kept in the page (but invisible) so every browser keeps decoding frames.
+    video.style.cssText = 'position:fixed;left:0;top:0;width:2px;height:2px;opacity:0;pointer-events:none';
+    document.body.append(video);
+    let audio = null, context = null;
+    try {
+      const Context = window.AudioContext || window.webkitAudioContext;
+      context = new Context();
+      const source = context.createMediaElementSource(video); // the sound goes into the recording, not the speaker
+      const out = context.createMediaStreamDestination();
+      source.connect(out);
+      audio = out.stream.getAudioTracks()[0] || null;
+      context.resume?.().catch(() => {});
+    } catch { audio = null; }
+    let started = video.play().catch(() => { video.muted = true; audio = null; return video.play(); });
+    const cleanup = () => {
+      video.pause();
+      video.remove();
+      video.removeAttribute('src');
+      URL.revokeObjectURL(url);
+      context?.close?.().catch(() => {});
+    };
+    return (async () => {
+      try {
+        await started;
+        if (video.readyState < 2) await new Promise((resolve, reject) => {
+          video.addEventListener('loadeddata', resolve, { once: true });
+          video.addEventListener('error', reject, { once: true });
+          setTimeout(() => reject(new Error('slow')), 10000);
+        });
+        const vw = video.videoWidth, vh = video.videoHeight;
+        if (!vw || !vh) throw new Error('no picture');
+        const scale = Math.min(1, 480 / Math.max(vw, vh));
+        const even = n => Math.max(2, Math.round(n * scale / 2) * 2); // H.264 wants even sizes
+        const w = even(vw), h = even(vh);
+        const canvas = document.createElement('canvas');
+        canvas.width = w;
+        canvas.height = h;
+        const draw = canvas.getContext('2d');
+        draw.drawImage(video, 0, 0, w, h);
+        const still = max => {
+          const t = Math.min(1, max / Math.max(w, h));
+          const c = document.createElement('canvas');
+          c.width = Math.max(1, Math.round(w * t));
+          c.height = Math.max(1, Math.round(h * t));
+          c.getContext('2d').drawImage(canvas, 0, 0, c.width, c.height);
+          const d = c.toDataURL('image/jpeg', max > 100 ? .6 : .5);
+          c.width = 0;
+          return d;
+        };
+        const thumb = still(40), poster = still(320);
+        const tracks = [canvas.captureStream(30).getVideoTracks()[0]];
+        if (audio && !video.muted) tracks.push(audio);
+        // H.264 mp4 plays everywhere (iPhone included); webm only where the browser can't make mp4 that way.
+        const can = t => MediaRecorder.isTypeSupported?.(t);
+        const types = ['video/mp4;codecs=avc1.42E01E,mp4a.40.2', 'video/mp4;codecs=avc1,mp4a', 'video/mp4;codecs=avc1', ...(can('video/webm') ? [] : ['video/mp4']), 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+        const mimeType = types.find(can) || '';
+        const recorder = new MediaRecorder(new MediaStream(tracks), { ...(mimeType && { mimeType }), videoBitsPerSecond: 350000, audioBitsPerSecond: 32000 });
+        const parts = [];
+        recorder.ondataavailable = event => { if (event.data?.size) parts.push(event.data); };
+        const done = new Promise(resolve => { recorder.onstop = resolve; });
+        const from = video.currentTime;
+        recorder.start(1000);
+        await new Promise(resolve => {
+          const end = from + VIDEO_SECONDS;
+          const giveUp = setTimeout(resolve, (VIDEO_SECONDS + 4) * 1000);
+          const step = () => {
+            if (video.ended || video.currentTime >= end) { clearTimeout(giveUp); return resolve(); }
+            draw.drawImage(video, 0, 0, w, h);
+            requestAnimationFrame(step);
+          };
+          video.addEventListener('ended', () => { clearTimeout(giveUp); resolve(); }, { once: true });
+          step();
+        });
+        recorder.stop();
+        await done;
+        canvas.width = 0;
+        const type = (recorder.mimeType || mimeType || 'video/webm').split(';')[0];
+        const blob = new Blob(parts, { type });
+        if (!blob.size) throw new Error('empty');
+        if (blob.size > VIDEO_MAX) throw new Error('too big');
+        return { blob, w, h, thumb, poster };
+      } finally {
+        cleanup();
+      }
+    })();
   }
 
   // ---------- stickers (saved on this device only) ----------
@@ -2331,6 +2510,36 @@ async function start(role, issue, token, encodedKey) {
           view.img.addEventListener('load', () => { if (pinned) scrollToBottom(); });
         }
         bubble.append(view.img);
+      } else if (isVideo(payload)) {
+        // A short clip: cover picture with ▶; tap plays it here with sound, tap again pauses.
+        bubble.classList.add('has-image', 'video');
+        if (!view.clip) {
+          view.url = URL.createObjectURL(payload.img.blob);
+          const box = document.createElement('div');
+          box.className = 'clip';
+          const video = document.createElement('video');
+          video.playsInline = true;
+          video.setAttribute('playsinline', '');
+          video.preload = 'metadata';
+          video.disableRemotePlayback = true;
+          const poster = payload.img.poster || (typeof m.thumb?.d === 'string' && m.thumb.d.startsWith('data:image/jpeg') ? m.thumb.d : '');
+          if (poster) video.poster = poster;
+          video.src = view.url;
+          if (payload.img.w && payload.img.h) box.style.aspectRatio = `${payload.img.w} / ${payload.img.h}`;
+          const play = document.createElement('span');
+          play.className = 'play';
+          play.setAttribute('aria-hidden', 'true');
+          box.append(video, play);
+          box.addEventListener('click', event => {
+            event.stopPropagation();
+            if (video.paused) { pauseClips(video); video.muted = false; video.play().catch(() => { video.muted = true; video.play().catch(() => {}); }); } else video.pause();
+          });
+          video.addEventListener('play', () => box.classList.add('playing'));
+          video.addEventListener('pause', () => box.classList.remove('playing'));
+          video.addEventListener('ended', () => { box.classList.remove('playing'); video.currentTime = 0; });
+          view.clip = box;
+        }
+        bubble.append(view.clip);
       } else if (payload.img) {
         bubble.classList.add('has-image');
         if (!view.img) {
@@ -2547,6 +2756,7 @@ async function start(role, issue, token, encodedKey) {
   function updateVeil() {
     veil.hidden = focused() || !(messages.size + pending.size || fullScreenPicture());
     document.body.classList.toggle('veiled', !veil.hidden);
+    if (!veil.hidden && !document.fullscreenElement && !document.querySelector('#messages video')?.webkitDisplayingFullscreen) pauseClips();
   }
 
   function showError(text) {
@@ -2617,9 +2827,21 @@ async function start(role, issue, token, encodedKey) {
         navigator.clipboard?.writeText(m.payload.text).catch(() => showError('复制失败'));
       }));
     }
-    if (m.payload.img && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
-    if (m.payload.img && m.swapState !== 'locked') menu.append(menuItem('保存到这台设备的表情', () => { closeMenu(); addSticker(m.payload.img.blob); }));
-    if (m.payload.img && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
+    const clip = isVideo(m.payload);
+    if (clip) {
+      menu.append(menuItem('全屏播放', () => {
+        closeMenu();
+        const video = views.get(m.key)?.clip?.querySelector('video');
+        if (!video) return;
+        video.muted = false;
+        video.play().catch(() => {});
+        (video.webkitEnterFullscreen ? video.webkitEnterFullscreen() : video.requestFullscreen?.())?.catch?.(() => {});
+      }));
+      menu.append(menuItem('保存视频', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
+    }
+    if (m.payload.img && !clip && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('查看大图', () => { closeMenu(); openViewer(views.get(m.key)?.url); }));
+    if (m.payload.img && !clip && m.swapState !== 'locked') menu.append(menuItem('保存到这台设备的表情', () => { closeMenu(); addSticker(m.payload.img.blob); }));
+    if (m.payload.img && !clip && !m.payload.sticker && m.swapState !== 'locked') menu.append(menuItem('保存图片', () => { closeMenu(); saveImage(views.get(m.key)?.url); }));
     if (mine) {
       menu.append(menuItem(armed === m.key ? '确定撤回？再点一次' : '撤回', () => {
         if (armed !== m.key) {
@@ -2724,8 +2946,8 @@ async function start(role, issue, token, encodedKey) {
     if (!url) return;
     try {
       const blob = await (await fetch(url)).blob();
-      const ext = blob.type === 'image/png' ? 'png' : blob.type === 'image/webp' ? 'webp' : 'jpg';
-      const file = new File([blob], `image-${Date.now()}.${ext}`, { type: blob.type || 'image/jpeg' });
+      const ext = { 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/webm': 'webm', 'image/gif': 'gif' }[blob.type] || 'jpg';
+      const file = new File([blob], `${blob.type.startsWith('video/') ? 'video' : 'image'}-${Date.now()}.${ext}`, { type: blob.type || 'image/jpeg' });
       if (navigator.canShare?.({ files: [file] })) {
         await navigator.share({ files: [file] });
         return;
@@ -3318,10 +3540,11 @@ async function start(role, issue, token, encodedKey) {
   fileInput.addEventListener('change', async () => {
     const file = fileInput.files[0];
     if (!file) return;
+    if (file.type.startsWith('video/') && file.size > 300 * 1024 * 1024) { showError('这段视频太大了，剪短一点再发'); fileInput.value = ''; return; }
     // Copy the photo into memory before anything else: on iPhone the picked file can become
     // unreadable once the input is reset, which left the preview stuck.
     try {
-      sendImage(new File([await file.arrayBuffer()], file.name || 'photo.jpg', { type: file.type || 'image/jpeg' }));
+      sendImage(new File([await file.arrayBuffer()], file.name || 'photo.jpg', { type: file.type || (/\.(mov|mp4|m4v|webm)$/i.test(file.name) ? 'video/mp4' : 'image/jpeg') }));
     } catch {
       showError('这张图片无法读取，换一张试试');
     } finally {
@@ -3337,13 +3560,15 @@ async function start(role, issue, token, encodedKey) {
   });
 
   // On a computer: drop pictures from a folder onto the chat (one shows the preview first, like picking it).
-  const droppedImages = event => [...(event.dataTransfer?.files || [])].filter(file => file.type.startsWith('image/'));
+  const droppedImages = event => [...(event.dataTransfer?.files || [])].filter(file => /^(image|video)\//.test(file.type));
   $('#app').addEventListener('dragover', event => { if (event.dataTransfer?.types?.includes('Files')) event.preventDefault(); });
   $('#app').addEventListener('drop', event => {
     if (!event.dataTransfer?.types?.includes('Files')) return;
     event.preventDefault();
     if (locked) return;
     const files = droppedImages(event);
+    const clip = files.find(file => file.type.startsWith('video/'));
+    if (clip) return sendImage(clip);
     files.slice(0, 9).forEach(file => sendImage(file, files.length === 1));
   });
 
