@@ -466,3 +466,4 @@ main::before {
 /* Full screen: the whole picture, black bars where the shape differs (never cropped). */
 .bubble.video video:fullscreen { object-fit: contain; background: #000; border-radius: 0; }
 .bubble.video video:-webkit-full-screen { object-fit: contain; background: #000; border-radius: 0; }
+#preview.video .stage video.flipped { transform: scaleX(-1); }
